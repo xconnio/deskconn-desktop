@@ -38,6 +38,8 @@ actions!(
 pub struct ActivateTab(pub usize);
 
 const TITLEBAR_HEIGHT: Pixels = px(42.);
+/// A tab's width, while there's room for the tabs.
+const TAB_WIDTH: Pixels = px(240.);
 /// The room around a window that draws its own decorations, for its shadow and its resize
 /// handles.
 const SHADOW: Pixels = px(10.);
@@ -451,9 +453,11 @@ impl Workspace {
             .items_center()
             .gap_2()
             .h(px(36.))
+            // All the same width, whatever their titles, shrinking together when they don't fit,
+            // so that a tab doesn't grow as its shell sets its title.
+            .w(TAB_WIDTH)
             .flex_shrink()
             .min_w(px(72.))
-            .max_w(px(240.))
             .pl_3()
             .pr_1()
             .rounded_t_md()
@@ -765,7 +769,7 @@ impl Render for DraggedTab {
             .flex()
             .items_center()
             .h(px(36.))
-            .max_w(px(240.))
+            .w(TAB_WIDTH)
             .px_3()
             .rounded_md()
             .bg(theme::tab_active())
