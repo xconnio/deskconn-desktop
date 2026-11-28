@@ -35,7 +35,7 @@ actions!(
 #[action(namespace = workspace, no_json)]
 pub struct ActivateTab(pub usize);
 
-const TITLEBAR_HEIGHT: Pixels = px(38.);
+const TITLEBAR_HEIGHT: Pixels = px(42.);
 /// The room around a window that draws its own decorations, for its shadow and its resize
 /// handles.
 const SHADOW: Pixels = px(10.);
@@ -386,7 +386,7 @@ impl Workspace {
             .flex_row()
             .items_center()
             .gap_2()
-            .h(px(32.))
+            .h(px(36.))
             .flex_shrink()
             .min_w(px(72.))
             .max_w(px(240.))
@@ -634,7 +634,7 @@ impl Render for DraggedTab {
         div()
             .flex()
             .items_center()
-            .h(px(32.))
+            .h(px(36.))
             .max_w(px(240.))
             .px_3()
             .rounded_md()

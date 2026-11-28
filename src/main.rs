@@ -68,7 +68,7 @@ fn main() {
             titlebar: Some(TitlebarOptions {
                 title: Some("DeskConn Terminal".into()),
                 appears_transparent: true,
-                traffic_light_position: Some(point(px(12.), px(12.))),
+                traffic_light_position: Some(point(px(12.), px(14.))),
             }),
             window_decorations: Some(WindowDecorations::Client),
             app_id: Some(APP_ID.into()),
