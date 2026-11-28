@@ -278,10 +278,20 @@ impl Workspace {
             .flex_none()
             .h(TITLEBAR_HEIGHT)
             .w_full()
+            .relative()
             .bg(theme::titlebar())
-            .border_b_1()
-            .border_color(theme::border())
             .when_some(tiling, |bar, tiling| rounded(bar, tiling, true, false))
+            // The line between the titlebar and the terminal, drawn first so that the active tab
+            // goes over it, into the terminal.
+            .child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .w_full()
+                    .h(px(1.))
+                    .bg(theme::border()),
+            )
             .when(mac, |bar| bar.pl(px(80.)))
             .window_control_area(WindowControlArea::Drag)
             // The window moves once the mouse drags it, so that a double click reaches the app.
@@ -387,8 +397,11 @@ impl Workspace {
             .when(active, |tab| {
                 tab.bg(theme::tab_active()).text_color(theme::foreground())
             })
+            // Other tabs stop short of the line under them.
             .when(!active, |tab| {
-                tab.text_color(theme::muted()).hover(|tab| tab.bg(theme::tab_hover()))
+                tab.mb(px(1.))
+                    .text_color(theme::muted())
+                    .hover(|tab| tab.bg(theme::tab_hover()))
             })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
