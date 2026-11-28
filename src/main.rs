@@ -47,7 +47,7 @@ fn main() {
     if let Err(err) = desktop::register() {
         eprintln!("register with the desktop: {err:#}");
     }
-    gpui_platform::application().run(|cx: &mut App| {
+    gpui_platform::application().with_assets(Assets).run(|cx: &mut App| {
         cx.text_system()
             .add_fonts(terminal_view::fonts())
             .expect("load the terminal's font");
@@ -140,4 +140,23 @@ fn bind_keys(cx: &mut App) {
     cx.bind_keys(
         (0..tabs).map(|index| KeyBinding::new(&format!("{modifier}-{}", (index + 1) % 10), ActivateTab(index), None)),
     );
+}
+
+/// The app's icons, built into it.
+struct Assets;
+
+impl gpui::AssetSource for Assets {
+    fn load(&self, path: &str) -> gpui::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        let icon: &'static [u8] = match path {
+            "icons/plus.svg" => include_bytes!("../assets/icons/plus.svg"),
+            "icons/chevron-down.svg" => include_bytes!("../assets/icons/chevron-down.svg"),
+            "icons/close.svg" => include_bytes!("../assets/icons/close.svg"),
+            _ => return Ok(None),
+        };
+        Ok(Some(icon.into()))
+    }
+
+    fn list(&self, _path: &str) -> gpui::Result<Vec<gpui::SharedString>> {
+        Ok(Vec::new())
+    }
 }

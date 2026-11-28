@@ -9,7 +9,7 @@ use gpui::{
     AnyElement, App, Bounds, BoxShadow, Context, CursorStyle, Decorations, Entity, FocusHandle, Focusable,
     HitboxBehavior, MouseButton, MouseDownEvent, Pixels, ResizeEdge, SharedString, TextRun, Tiling, Window,
     WindowButton, WindowButtonLayout, WindowControlArea, actions, anchored, canvas, deferred, div, font, hsla, point,
-    prelude::*, px,
+    prelude::*, px, svg,
 };
 
 use crate::daemon::{self, Machine};
@@ -339,14 +339,12 @@ impl Workspace {
                     .children(tabs),
             )
             .child(
-                button("new-tab", "+")
+                button("new-tab", "icons/plus.svg")
                     .ml_1()
                     .on_click(cx.listener(|this, _, window, cx| this.new_tab(&NewTab, window, cx))),
             )
             .child(
-                button("machines", "▾")
-                    // The glyph is drawn small for its size.
-                    .text_size(px(24.))
+                button("machines", "icons/chevron-down.svg")
                     .on_click(cx.listener(|this, _, _, cx| {
                         if !this.menu {
                             this.load_machines();
@@ -444,7 +442,7 @@ impl Workspace {
             )
             .child(div().flex_1().min_w_0().truncate().child(label))
             .child(
-                button(("close-tab", id), "×")
+                button(("close-tab", id), "icons/close.svg")
                     .invisible()
                     .group_hover("tab", |button| button.visible())
                     .when(active, |button| button.visible())
@@ -776,22 +774,28 @@ impl Render for Tooltip {
     }
 }
 
-/// A small titlebar button.
-fn button(id: impl Into<gpui::ElementId>, label: &'static str) -> gpui::Stateful<gpui::Div> {
+/// A small titlebar button, with one of the app's icons.
+fn button(id: impl Into<gpui::ElementId>, icon: &'static str) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
+        .group("button")
         .flex()
         .items_center()
         .justify_center()
         .flex_none()
         .size(px(28.))
         .rounded_md()
-        .text_size(px(18.))
-        .text_color(theme::muted())
-        .hover(|button| button.bg(theme::tab_hover()).text_color(theme::foreground()))
+        .hover(|button| button.bg(theme::tab_hover()))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .child(label)
+        // An icon's color is its own, not the button's.
+        .child(
+            svg()
+                .path(icon)
+                .size(px(16.))
+                .text_color(theme::muted())
+                .group_hover("button", |icon| icon.text_color(theme::foreground())),
+        )
 }
 
 /// The buttons where the desktop doesn't say: minimize, maximize and close, on the right.
