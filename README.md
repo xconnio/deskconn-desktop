@@ -102,5 +102,8 @@ given with `sudo snap connect deskconn-terminal:deskconn`.
 
 On Linux, the app registers itself with the desktop on startup, unless it's a snap. It writes an entry to
 `~/.local/share/applications` and its icon to `~/.local/share/icons`, both named after its app ID,
-`io.xconn.deskconn.terminal`. The desktop needs these to show the window's icon, and the entry
-launches the executable from wherever it was last run.
+`io.xconn.deskconn.terminal`. The desktop needs these to show the window's icon. The entry
+launches the executable it was first written for, for as long as that's still there, and else the
+one run since. Starting another copy of the app leaves it as it is, as rewriting it has GNOME Shell
+lose track of the windows already open. To have it launch another copy, delete the entry and run
+that copy.
