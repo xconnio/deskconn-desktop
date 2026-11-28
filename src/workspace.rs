@@ -7,8 +7,9 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, Bounds, BoxShadow, Context, CursorStyle, Decorations, Entity, FocusHandle, Focusable,
-    HitboxBehavior, MouseButton, MouseDownEvent, Pixels, ResizeEdge, SharedString, Tiling, Window, WindowButton,
-    WindowButtonLayout, WindowControlArea, actions, anchored, canvas, deferred, div, hsla, point, prelude::*, px,
+    HitboxBehavior, MouseButton, MouseDownEvent, Pixels, ResizeEdge, SharedString, TextRun, Tiling, Window,
+    WindowButton, WindowButtonLayout, WindowControlArea, actions, anchored, canvas, deferred, div, font, hsla, point,
+    prelude::*, px,
 };
 
 use crate::daemon::{self, Machine};
@@ -260,12 +261,8 @@ impl Workspace {
     ) -> impl IntoElement {
         let mac = cfg!(target_os = "macos");
         let tabs = self.tabs.iter().enumerate().map(|(index, view)| {
-            let view = view.read(cx);
-            let label: SharedString = match &view.title {
-                Some(title) if !title.is_empty() => format!("{} · {title}", view.machine.label()).into(),
-                _ => view.machine.label().to_owned().into(),
-            };
-            self.render_tab(index, label, cx)
+            let label = tab_label(view.read(cx));
+            self.render_tab(index, view, label, cx)
         });
         let tabs: Vec<_> = tabs.collect();
         let buttons = (!mac).then(|| cx.button_layout().unwrap_or(DEFAULT_BUTTONS));
@@ -377,10 +374,19 @@ impl Workspace {
             })
     }
 
-    fn render_tab(&self, index: usize, label: SharedString, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// A tab, known by its terminal rather than its place, so that what the mouse is on stays
+    /// with the tab as tabs move.
+    fn render_tab(
+        &self,
+        index: usize,
+        view: &Entity<TerminalView>,
+        label: SharedString,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let id = view.entity_id();
         let active = index == self.active;
         div()
-            .id(("tab", index))
+            .id(("tab", id))
             .group("tab")
             .flex()
             .flex_row()
@@ -406,6 +412,12 @@ impl Workspace {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| this.activate(index, window, cx)))
+            // The whole of the label, which the tab may cut off, as it is: the title can change
+            // while the tooltip shows.
+            .tooltip({
+                let view = view.downgrade();
+                live_tooltip(move |cx| view.read_with(cx, |view, _| tab_label(view)).ok())
+            })
             .on_drag(
                 DraggedTab {
                     index,
@@ -432,7 +444,7 @@ impl Workspace {
             )
             .child(div().flex_1().min_w_0().truncate().child(label))
             .child(
-                button(("close-tab", index), "×")
+                button(("close-tab", id), "×")
                     .invisible()
                     .group_hover("tab", |button| button.visible())
                     .when(active, |button| button.visible())
@@ -649,6 +661,121 @@ impl Render for DraggedTab {
     }
 }
 
+/// The most of a tab's label its tooltip shows. Programs can set titles of any length.
+const TOOLTIP_CHARS: usize = 200;
+
+/// A tooltip's widest, and the room around its text.
+const TOOLTIP_WIDTH: Pixels = px(480.);
+const TOOLTIP_PADDING: Pixels = px(8.);
+const TOOLTIP_TEXT: Pixels = px(14.);
+/// How far below the pointer's tip a tooltip goes, to be clear of the pointer.
+const TOOLTIP_BELOW: Pixels = px(20.);
+
+/// What a tooltip says, read as it's drawn: nothing once what it was for is gone.
+type TooltipText = Rc<dyn Fn(&App) -> Option<SharedString>>;
+
+/// A tab's label, shown as the mouse rests on the tab: in full, unless it's past a few lines.
+/// It's centered below the pointer, or as near as fits.
+struct Tooltip {
+    text: TooltipText,
+    /// Where the pointer was across the window when it showed: GPUI puts the tooltip there.
+    pointer: Pixels,
+}
+
+/// Builds a tooltip that says what text gives as it's drawn, for an element's `tooltip`.
+fn live_tooltip(
+    text: impl Fn(&App) -> Option<SharedString> + 'static,
+) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+    let text: TooltipText = Rc::new(text);
+    move |window, cx| {
+        let tooltip = Tooltip {
+            text: text.clone(),
+            pointer: window.mouse_position().x,
+        };
+        cx.new(|_| tooltip).into()
+    }
+}
+
+/// What a tab says: its machine, and the title its shell gave it, if any.
+fn tab_label(view: &TerminalView) -> SharedString {
+    match &view.title {
+        Some(title) if !title.is_empty() => format!("{} · {title}", view.machine.label()).into(),
+        _ => view.machine.label().to_owned().into(),
+    }
+}
+
+/// How far left of GPUI's place for a tooltip it goes to be centered on the pointer, keeping
+/// inside the window. GPUI puts it just right of the pointer, or left of it if it doesn't fit.
+fn tooltip_shift(pointer: Pixels, width: Pixels, window: Pixels) -> Pixels {
+    let mut placed = pointer + px(1.);
+    if placed + width > window {
+        placed = if pointer - width - px(1.) >= px(0.) {
+            pointer - width - px(1.)
+        } else {
+            px(0.)
+        };
+    }
+    let centered = (pointer - width / 2.).min(window - width).max(px(0.));
+    placed - centered
+}
+
+/// The label on one line, without control characters, cut short with an ellipsis if it's past
+/// what a tooltip shows.
+fn shortened(label: &str) -> SharedString {
+    let label = label
+        .split(char::is_control)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    match label.char_indices().nth(TOOLTIP_CHARS) {
+        Some((end, _)) => format!("{}…", &label[..end]).into(),
+        None => label.into(),
+    }
+}
+
+impl Render for Tooltip {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(label) = (self.text)(cx) else {
+            return div();
+        };
+        let label = shortened(&label);
+        let run = TextRun {
+            len: label.len(),
+            font: font(".SystemUIFont"),
+            color: theme::foreground(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let text = window
+            .text_system()
+            .shape_line(label.clone(), TOOLTIP_TEXT, &[run], None);
+        // Its width is set to what's measured, rounded up so that the text isn't wrapped for a
+        // fraction of a pixel, so as to know how far to move it to be centered.
+        let width = (text.width.ceil() + (TOOLTIP_PADDING + px(1.)) * 2.).min(TOOLTIP_WIDTH);
+        let shift = tooltip_shift(self.pointer, width, window.viewport_size().width);
+        div().pt(TOOLTIP_BELOW).child(
+            div()
+                .relative()
+                .left(-shift)
+                .w(width)
+                .px(TOOLTIP_PADDING)
+                .py_1()
+                .bg(theme::titlebar())
+                .border_1()
+                .border_color(theme::border())
+                .rounded_md()
+                .shadow_md()
+                .font_family(".SystemUIFont")
+                .text_size(TOOLTIP_TEXT)
+                .text_color(theme::foreground())
+                .line_clamp(3)
+                .text_ellipsis()
+                .child(label),
+        )
+    }
+}
+
 /// A small titlebar button.
 fn button(id: impl Into<gpui::ElementId>, label: &'static str) -> gpui::Stateful<gpui::Div> {
     div()
@@ -822,5 +949,29 @@ fn resize_cursor(edge: ResizeEdge) -> CursorStyle {
         ResizeEdge::Left | ResizeEdge::Right => CursorStyle::ResizeLeftRight,
         ResizeEdge::TopLeft | ResizeEdge::BottomRight => CursorStyle::ResizeUpLeftDownRight,
         ResizeEdge::TopRight | ResizeEdge::BottomLeft => CursorStyle::ResizeUpRightDownLeft,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tooltips_cut_long_labels_short() {
+        let short = SharedString::from("office · vim notes.txt");
+        assert_eq!(shortened(&short), short);
+        assert_eq!(shortened("two\r\nlines\tand a tab"), "two lines and a tab");
+        let long = SharedString::from("é".repeat(TOOLTIP_CHARS + 50));
+        assert_eq!(shortened(&long), format!("{}…", "é".repeat(TOOLTIP_CHARS)));
+    }
+
+    #[test]
+    fn tooltips_are_centered_on_the_pointer_within_the_window() {
+        // GPUI puts it right of the pointer: it goes back half its width.
+        assert_eq!(tooltip_shift(px(500.), px(100.), px(1000.)), px(51.));
+        // Near the left edge, as far left as the window goes.
+        assert_eq!(tooltip_shift(px(20.), px(100.), px(1000.)), px(21.));
+        // Near the right edge, GPUI puts it left of the pointer, and it ends at the window's edge.
+        assert_eq!(tooltip_shift(px(980.), px(100.), px(1000.)), px(-21.));
     }
 }
