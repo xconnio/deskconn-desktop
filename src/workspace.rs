@@ -265,6 +265,17 @@ impl Workspace {
             self.render_tab(index, view, label, cx)
         });
         let tabs: Vec<_> = tabs.collect();
+        // With tabs, the buttons after them are centered with them: the tabs stand on the
+        // titlebar's bottom, and 36px tabs have their middle 18px up, as 28px buttons 4px up do.
+        // Without, they're centered in the titlebar, with its name.
+        let any_tabs = !tabs.is_empty();
+        let with_tabs = move |button: gpui::Stateful<gpui::Div>| {
+            if !any_tabs {
+                button
+            } else {
+                button.self_end().mb(px(4.))
+            }
+        };
         let buttons = (!mac).then(|| cx.button_layout().unwrap_or(DEFAULT_BUTTONS));
 
         div()
@@ -339,12 +350,12 @@ impl Workspace {
                     .children(tabs),
             )
             .child(
-                button("new-tab", "icons/plus.svg")
+                with_tabs(button("new-tab", "icons/plus.svg"))
                     .ml_1()
                     .on_click(cx.listener(|this, _, window, cx| this.new_tab(&NewTab, window, cx))),
             )
             .child(
-                button("machines", "icons/chevron-down.svg")
+                with_tabs(button("machines", "icons/chevron-down.svg"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         if !this.menu {
                             this.load_machines();
