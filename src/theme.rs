@@ -1,6 +1,6 @@
 //! The app's colors, and the terminal's palette, in the theme picked in the settings.
 
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use ghostty_vt::style::{Palette, RgbColor};
 use gpui::{Hsla, Rgba, rgb};
@@ -14,6 +14,18 @@ pub enum Theme {
     Default,
     /// The dark Ubuntu palette of Ubuntu 26.04's terminal, Ptyxis: white on aubergine.
     Ubuntu,
+}
+
+impl Theme {
+    pub const ALL: [Theme; 2] = [Theme::Default, Theme::Ubuntu];
+
+    /// The theme's name, as the settings show it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Theme::Default => "Default",
+            Theme::Ubuntu => "Ubuntu",
+        }
+    }
 }
 
 struct Colors {
@@ -78,17 +90,18 @@ const UBUNTU: Colors = Colors {
     close_hover: 0xc42b1c,
 };
 
-static CURRENT: OnceLock<Theme> = OnceLock::new();
+static CURRENT: AtomicU8 = AtomicU8::new(Theme::Default as u8);
 
-/// Picks the theme for the app, once, before it draws anything. Later calls are ignored.
+/// Picks the theme the app is drawn in from now on.
 pub fn set(theme: Theme) {
-    let _ = CURRENT.set(theme);
+    CURRENT.store(theme as u8, Ordering::Relaxed);
 }
 
 fn colors() -> &'static Colors {
-    match CURRENT.get().copied().unwrap_or_default() {
-        Theme::Default => &DEFAULT,
-        Theme::Ubuntu => &UBUNTU,
+    if CURRENT.load(Ordering::Relaxed) == Theme::Ubuntu as u8 {
+        &UBUNTU
+    } else {
+        &DEFAULT
     }
 }
 

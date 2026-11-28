@@ -42,6 +42,7 @@ make snap     # snap package, with snapcraft
 | Ctrl+Shift+Tab, Ctrl+Page Up | Cmd+Shift+[     | Previous tab       |
 | Ctrl+Shift+Left              | Cmd+Shift+Left  | Move tab left      |
 | Ctrl+Shift+Right             | Cmd+Shift+Right | Move tab right     |
+| Ctrl+,                       | Cmd+,           | Settings           |
 | Alt+1 … Alt+9, Alt+0         | Cmd+1 … Cmd+9   | Tab 1 to 9, tab 10 |
 | Ctrl+Shift+C, Ctrl+Insert    | Cmd+C           | Copy               |
 | Ctrl+Shift+V, Shift+Insert   | Cmd+V           | Paste              |
@@ -66,7 +67,9 @@ press Ctrl+Shift+K and type part of its name.
 
 ## Settings
 
-Settings are kept in `settings.json`, in `~/.config/deskconn-terminal` on Linux and
+Settings can be changed on the settings screen, which Ctrl+, (Cmd+, on macOS) or Settings… in a
+terminal's right-click menu opens. A change applies straight away, to the tabs open too. Settings
+are kept in `settings.json`, in `~/.config/deskconn-terminal` on Linux and
 `~/Library/Application Support/deskconn-terminal` on macOS:
 
 ```json
@@ -80,10 +83,10 @@ Settings are kept in `settings.json`, in `~/.config/deskconn-terminal` on Linux 
 - `font_size`: the font size in pixels, from 8 to 40. The zoom keys change it.
 - `scrollback_lines`: how many lines of history each tab keeps beyond its screen, 10,000 by
   default. It's approximate: history is dropped in blocks of several hundred lines, so up to a
-  block fewer may stay. A long line that wraps counts once per row it takes. A change applies to
-  tabs opened afterward.
+  block fewer may stay. A long line that wraps counts once per row it takes. The settings screen
+  takes up to 1,000,000.
 - `theme`: the colors, `"default"` or `"ubuntu"`. `"ubuntu"` is the dark palette of Ubuntu 26.04's
-  terminal, white on aubergine. A change applies when the app next starts.
+  terminal, white on aubergine.
 
 ## Notes
 

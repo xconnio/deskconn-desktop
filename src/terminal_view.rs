@@ -30,7 +30,8 @@ use crate::mouse::{self, MouseEncoder};
 use crate::selection::{self, GridPosition, Link, Selector, UNIT};
 use crate::session::{self, Command, Event};
 use crate::settings::Settings;
-use crate::theme;
+use crate::settings_view::OpenSettings;
+use crate::theme::{self, Theme};
 
 actions!(
     terminal,
@@ -69,9 +70,19 @@ fn font_size(cx: &App) -> Pixels {
 }
 
 /// Sets every terminal's font size, to keep.
-fn set_font_size(size: f32, cx: &mut App) {
+pub fn set_font_size(size: f32, cx: &mut App) {
     let (min, max) = Settings::FONT_SIZES;
     Settings::update(cx, |settings| settings.font_size = size.clamp(min, max));
+}
+
+/// Gives the terminal the theme's colors, for what has none of its own.
+fn set_colors(term: &mut Terminal) -> ghostty_vt::error::Result<()> {
+    let (fg, bg) = theme::terminal_colors();
+    let palette = theme::palette(term.default_color_palette()?);
+    term.set_default_fg_color(Some(fg))?
+        .set_default_bg_color(Some(bg))?
+        .set_default_color_palette(Some(palette))?;
+    Ok(())
 }
 
 /// The session ended: the tab is to close.
@@ -121,6 +132,9 @@ pub struct TerminalView {
     /// The link under the mouse, while the key to open it is held.
     link: Option<Link>,
     menu: Option<ContextMenu>,
+    /// The settings the terminal has taken in, to take in those that change.
+    theme: Theme,
+    scrollback_lines: usize,
 }
 
 /// The menu a right click opens: where, and whether there's a selection to copy.
@@ -153,12 +167,9 @@ impl TerminalView {
             // The history is limited by lines instead, as they're what the setting is in.
             max_scrollback: usize::MAX,
         })?;
-        term.set_scrollback_max_lines(Some(Settings::get(cx).scrollback_lines))?;
-        let (fg, bg) = theme::terminal_colors();
-        let palette = theme::palette(term.default_color_palette()?);
-        term.set_default_fg_color(Some(fg))?
-            .set_default_bg_color(Some(bg))?
-            .set_default_color_palette(Some(palette))?;
+        let settings = Settings::get(cx).clone();
+        term.set_scrollback_max_lines(Some(settings.scrollback_lines))?;
+        set_colors(&mut term)?;
         term.set_size_reports(true);
         term.set_default_cursor_blink(Some(true))?;
 
@@ -181,6 +192,7 @@ impl TerminalView {
 
         let focus = cx.focus_handle();
         cx.on_focus(&focus, window, Self::restart_blink).detach();
+        cx.observe_global::<Settings>(Self::settings_changed).detach();
 
         Ok(Self {
             machine,
@@ -212,7 +224,39 @@ impl TerminalView {
             grid: Bounds::default(),
             link: None,
             menu: None,
+            theme: settings.theme,
+            scrollback_lines: settings.scrollback_lines,
         })
+    }
+
+    /// Closes the right-click menu, if it's open.
+    pub fn close_menu(&mut self, cx: &mut Context<Self>) {
+        if self.menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Takes in the theme and the history's length, as they're changed in the settings.
+    fn settings_changed(&mut self, cx: &mut Context<Self>) {
+        let settings = Settings::get(cx);
+        let (theme, lines) = (settings.theme, settings.scrollback_lines);
+        if lines != self.scrollback_lines {
+            match self.term.set_scrollback_max_lines(Some(lines)) {
+                Ok(_) => self.scrollback_lines = lines,
+                Err(err) => eprintln!("set the scrollback to {lines} lines: {err:?}"),
+            }
+        }
+        if theme != self.theme {
+            match set_colors(&mut self.term) {
+                Ok(()) => {
+                    self.theme = theme;
+                    // The rows were shaped in the old colors.
+                    self.shaped.clear();
+                }
+                Err(err) => eprintln!("set the {} theme's colors: {err:?}", theme.label()),
+            }
+        }
+        cx.notify();
     }
 
     /// Shows the cursor, to blink for a while from now on, while the terminal has focus.
@@ -407,6 +451,7 @@ impl TerminalView {
         let select_all = item("select-all", "Select All", shortcut(&SelectAll), true);
         let clear = item("clear", "Clear", shortcut(&Clear), true);
         let reset = item("reset", "Reset", shortcut(&Reset), true);
+        let settings = item("settings", "Settings…", shortcut(&OpenSettings), true);
         deferred(
             anchored()
                 .position(menu.position)
@@ -448,6 +493,11 @@ impl TerminalView {
                         .child(reset.on_click(cx.listener(|view, _, window, cx| {
                             view.menu = None;
                             view.reset(&Reset, window, cx);
+                        })))
+                        .child(div().my_1().h(px(1.)).bg(theme::border()))
+                        .child(settings.on_click(cx.listener(|view, _, window, cx| {
+                            view.menu = None;
+                            window.dispatch_action(Box::new(OpenSettings), cx);
                         }))),
                 ),
         )

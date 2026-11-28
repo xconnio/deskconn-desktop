@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use gpui::{App, Global};
 use serde::{Deserialize, Serialize};
 
-use crate::theme::Theme;
+use crate::theme::{self, Theme};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -38,6 +38,8 @@ impl Global for Settings {}
 impl Settings {
     /// The smallest and largest font sizes there can be.
     pub const FONT_SIZES: (f32, f32) = (8., 40.);
+    /// The most lines of history the settings screen takes, as more is a lot of memory per tab.
+    pub const MAX_SCROLLBACK_LINES: usize = 1_000_000;
 
     /// The saved settings, or the defaults if there are none or they can't be read.
     pub fn load() -> Self {
@@ -74,7 +76,12 @@ impl Settings {
     /// Changes the settings, saves them, and redraws the windows with them.
     pub fn update(cx: &mut App, change: impl FnOnce(&mut Self)) {
         let settings = cx.global_mut::<Self>();
+        let before = settings.clone();
         change(settings);
+        if *settings == before {
+            return;
+        }
+        theme::set(settings.theme);
         if let Err(err) = settings.save() {
             eprintln!("save the settings: {err:#}");
         }

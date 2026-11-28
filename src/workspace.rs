@@ -14,6 +14,7 @@ use gpui::{
 
 use crate::daemon::{self, Machine};
 use crate::palette::{MachinePalette, Picked};
+use crate::settings_view::{self, OpenSettings, SettingsView};
 use crate::terminal_view::{Closed, TerminalView, shortcut_label};
 use crate::theme;
 
@@ -61,6 +62,8 @@ pub struct Workspace {
     menu_button: Rc<Cell<Bounds<Pixels>>>,
     /// The palette to pick a machine for a new tab by name, while it's open.
     palette: Option<Entity<MachinePalette>>,
+    /// The settings screen, while it's open.
+    settings: Option<Entity<SettingsView>>,
     /// Why the machines couldn't be listed.
     error: Option<String>,
     focus: FocusHandle,
@@ -82,6 +85,7 @@ impl Workspace {
             menu: false,
             menu_button: Rc::default(),
             palette: None,
+            settings: None,
             error: None,
             focus: cx.focus_handle(),
             hovered_close: Rc::default(),
@@ -132,9 +136,12 @@ impl Workspace {
     }
 
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // The keys go to the tab, so the settings screen over it is done with.
+        self.close_settings(cx);
         self.active = index;
-        if let Some(view) = self.tabs.get(index) {
-            view.read(cx).focus_handle(cx).focus(window, cx);
+        match self.tabs.get(index) {
+            Some(view) => view.read(cx).focus_handle(cx).focus(window, cx),
+            None => self.focus.focus(window, cx),
         }
         cx.notify();
     }
@@ -193,6 +200,7 @@ impl Workspace {
 
     /// Opens the palette to pick the machine for a new tab, with the machines as they are now.
     fn new_tab_on(&mut self, _: &NewTabOn, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_settings(cx);
         self.load_machines();
         let palette = cx.new(|cx| MachinePalette::new(self.machines.clone(), cx));
         cx.subscribe_in(&palette, window, |this, _, picked: &Picked, window, cx| {
@@ -207,6 +215,41 @@ impl Workspace {
         self.menu = false;
         self.palette = Some(palette);
         cx.notify();
+    }
+
+    /// Opens the settings screen, or brings it back to the keys if it's open.
+    fn open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = match &self.settings {
+            Some(settings) => settings.clone(),
+            None => {
+                let settings = cx.new(|cx| SettingsView::new(window, cx));
+                cx.subscribe_in(
+                    &settings,
+                    window,
+                    |this, _, _: &settings_view::Dismissed, window, cx| {
+                        this.settings = None;
+                        this.activate(this.active, window, cx);
+                    },
+                )
+                .detach();
+                self.settings = Some(settings.clone());
+                settings
+            }
+        };
+        settings.read(cx).focus_handle(cx).focus(window, cx);
+        if let Some(view) = self.tabs.get(self.active) {
+            view.update(cx, |view, cx| view.close_menu(cx));
+        }
+        self.menu = false;
+        self.palette = None;
+        cx.notify();
+    }
+
+    /// Closes the settings screen, keeping the number being typed in it.
+    fn close_settings(&mut self, cx: &mut Context<Self>) {
+        if let Some(settings) = self.settings.take() {
+            settings.update(cx, |settings, cx| settings.commit(cx));
+        }
     }
 
     fn close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
@@ -630,6 +673,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::activate_tab))
             .on_action(cx.listener(Self::move_tab_left))
             .on_action(cx.listener(Self::move_tab_right))
+            .on_action(cx.listener(Self::open_settings))
             .flex()
             .flex_col()
             .size_full()
@@ -649,6 +693,19 @@ impl Render for Workspace {
                         .justify_center()
                         .px_4()
                         .child(palette),
+                )
+            })
+            .when_some(self.settings.clone(), |content, settings| {
+                content.child(
+                    div()
+                        .absolute()
+                        .top(TITLEBAR_HEIGHT + px(48.))
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .px_4()
+                        .child(settings),
                 )
             });
         let Some(tiling) = tiling else {
@@ -745,7 +802,7 @@ struct Tooltip {
 }
 
 /// Builds a tooltip that says text, for an element's `tooltip`.
-fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+pub fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
     let text = text.into();
     live_tooltip(move |_| Some(text.clone()))
 }
@@ -845,7 +902,7 @@ impl Render for Tooltip {
 }
 
 /// A small titlebar button, with one of the app's icons.
-fn button(id: impl Into<gpui::ElementId>, icon: &'static str) -> gpui::Stateful<gpui::Div> {
+pub fn button(id: impl Into<gpui::ElementId>, icon: &'static str) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .group("button")

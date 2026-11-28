@@ -11,6 +11,7 @@ mod protocol;
 mod selection;
 mod session;
 mod settings;
+mod settings_view;
 mod terminal_view;
 mod theme;
 mod workspace;
@@ -22,6 +23,7 @@ use gpui::{
     size,
 };
 
+use crate::settings_view::OpenSettings;
 use crate::terminal_view::{Clear, Copy, DecreaseFontSize, IncreaseFontSize, Paste, Reset, ResetFontSize, SelectAll};
 use crate::workspace::{
     ActivateTab, CloseTab, MoveTabLeft, MoveTabRight, NewTab, NewTabOn, NextTab, PreviousTab, Quit, Workspace,
@@ -87,6 +89,7 @@ fn bind_keys(cx: &mut App) {
             KeyBinding::new("cmd-t", NewTab, None),
             KeyBinding::new("cmd-shift-k", NewTabOn, None),
             KeyBinding::new("cmd-q", Quit, None),
+            KeyBinding::new("cmd-,", OpenSettings, None),
             KeyBinding::new("cmd-w", CloseTab, None),
             KeyBinding::new("cmd-shift-]", NextTab, None),
             KeyBinding::new("cmd-shift-[", PreviousTab, None),
@@ -109,6 +112,7 @@ fn bind_keys(cx: &mut App) {
             // Only once the last tab is closed, as programs in a terminal may take Ctrl+Q.
             KeyBinding::new("ctrl-q", Quit, Some("Home")),
             KeyBinding::new("ctrl-shift-w", CloseTab, None),
+            KeyBinding::new("ctrl-,", OpenSettings, None),
             KeyBinding::new("ctrl-pagedown", NextTab, None),
             KeyBinding::new("ctrl-pageup", PreviousTab, None),
             KeyBinding::new("ctrl-tab", NextTab, None),
@@ -149,6 +153,7 @@ impl gpui::AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<std::borrow::Cow<'static, [u8]>>> {
         let icon: &'static [u8] = match path {
             "icons/plus.svg" => include_bytes!("../assets/icons/plus.svg"),
+            "icons/minus.svg" => include_bytes!("../assets/icons/minus.svg"),
             "icons/chevron-down.svg" => include_bytes!("../assets/icons/chevron-down.svg"),
             "icons/close.svg" => include_bytes!("../assets/icons/close.svg"),
             _ => return Ok(None),
