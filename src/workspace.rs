@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, Bounds, BoxShadow, Context, CursorStyle, Decorations, Entity, FocusHandle, Focusable,
-    HitboxBehavior, MouseButton, MouseDownEvent, Pixels, ResizeEdge, SharedString, Tiling, Window, WindowControlArea,
-    actions, anchored, canvas, deferred, div, hsla, point, prelude::*, px,
+    HitboxBehavior, MouseButton, MouseDownEvent, Pixels, ResizeEdge, SharedString, Tiling, Window, WindowButton,
+    WindowButtonLayout, WindowControlArea, actions, anchored, canvas, deferred, div, hsla, point, prelude::*, px,
 };
 
 use crate::daemon::{self, Machine};
@@ -97,6 +97,9 @@ impl Workspace {
             None => workspace.focus.focus(window, cx),
         }
         cx.on_release(Self::end_sessions).detach();
+        // The desktop's buttons are drawn as it has them, even when they change.
+        cx.observe_button_layout_changed(window, |_, _, cx| cx.notify())
+            .detach();
         workspace
     }
 
@@ -265,6 +268,7 @@ impl Workspace {
             self.render_tab(index, label, cx)
         });
         let tabs: Vec<_> = tabs.collect();
+        let buttons = (!mac).then(|| cx.button_layout().unwrap_or(DEFAULT_BUTTONS));
 
         div()
             .id("titlebar")
@@ -301,6 +305,9 @@ impl Workspace {
             // Tabs and buttons keep their clicks, so only the bar's empty room opens the window menu.
             .on_mouse_down(MouseButton::Right, |event, window, _| {
                 window.show_window_menu(event.position)
+            })
+            .when_some(buttons, |bar, buttons| {
+                bar.child(window_controls(&buttons.left, Side::Left, tiling, window))
             })
             .when(self.tabs.is_empty(), |bar| {
                 bar.child(
@@ -355,7 +362,9 @@ impl Workspace {
                     this.move_tab(dragged.index, last, window, cx)
                 },
             )))
-            .when(!mac, |bar| bar.child(window_controls(tiling, window)))
+            .when_some(buttons, |bar, buttons| {
+                bar.child(window_controls(&buttons.right, Side::Right, tiling, window))
+            })
     }
 
     fn render_tab(&self, index: usize, label: SharedString, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -645,50 +654,91 @@ fn button(id: impl Into<gpui::ElementId>, label: &'static str) -> gpui::Stateful
         .child(label)
 }
 
-/// Minimize, maximize and close, for platforms that leave drawing them to the app.
-/// The buttons to minimize, maximize and close the window. The close button, in the corner, is
-/// rounded with the window.
-fn window_controls(tiling: Option<Tiling>, window: &Window) -> impl IntoElement {
-    let corner = tiling.is_some_and(|tiling| !tiling.top && !tiling.right);
-    let control = |id: &'static str, label: &'static str, area| {
-        div()
-            .id(id)
-            .flex()
-            .items_center()
-            .justify_center()
-            .w(px(46.))
-            .h_full()
-            .text_color(theme::muted())
-            .window_control_area(area)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .child(label)
-    };
+/// The buttons where the desktop doesn't say: minimize, maximize and close, on the right.
+const DEFAULT_BUTTONS: WindowButtonLayout = WindowButtonLayout {
+    left: [None; 3],
+    right: [
+        Some(WindowButton::Minimize),
+        Some(WindowButton::Maximize),
+        Some(WindowButton::Close),
+    ],
+};
+
+/// Which end of the titlebar buttons are at.
+#[derive(Clone, Copy, PartialEq)]
+enum Side {
+    Left,
+    Right,
+}
+
+/// The buttons to minimize, maximize and close the window, for platforms that leave drawing them
+/// to the app: those of one side of the desktop's layout, in its order, leaving out what the
+/// window can't do. The button in the corner is rounded with the window.
+fn window_controls(
+    buttons: &[Option<WindowButton>],
+    side: Side,
+    tiling: Option<Tiling>,
+    window: &Window,
+) -> impl IntoElement {
+    let can = window.window_controls();
+    let buttons: Vec<_> = buttons
+        .iter()
+        .flatten()
+        .copied()
+        .filter(|button| match button {
+            WindowButton::Minimize => can.minimize,
+            WindowButton::Maximize => can.maximize,
+            WindowButton::Close => true,
+        })
+        .collect();
+    let corner = tiling.is_some_and(|tiling| {
+        !tiling.top
+            && match side {
+                Side::Left => !tiling.left,
+                Side::Right => !tiling.right,
+            }
+    });
+    let last = buttons.len().saturating_sub(1);
     div()
         .flex()
         .flex_row()
         .flex_none()
         .h_full()
-        .child(
-            control("minimize", "—", WindowControlArea::Min)
-                .hover(|c| c.bg(theme::tab_hover()))
-                .on_click(|_, window, _| window.minimize_window()),
-        )
-        .child(
-            control(
-                "maximize",
-                if window.is_maximized() { "❐" } else { "□" },
-                WindowControlArea::Max,
-            )
-            .hover(|c| c.bg(theme::tab_hover()))
-            .on_click(|_, window, _| window.zoom_window()),
-        )
-        .child(
-            control("close", "✕", WindowControlArea::Close)
-                .when(corner, |c| c.rounded_tr(ROUNDING))
-                .hover(|c| c.bg(theme::close_hover()).text_color(theme::foreground()))
-                .on_click(|_, window, _| window.remove_window()),
-        )
+        .children(buttons.into_iter().enumerate().map(|(index, button)| {
+            let (label, area) = match button {
+                WindowButton::Minimize => ("—", WindowControlArea::Min),
+                WindowButton::Maximize if window.is_maximized() => ("❐", WindowControlArea::Max),
+                WindowButton::Maximize => ("□", WindowControlArea::Max),
+                WindowButton::Close => ("✕", WindowControlArea::Close),
+            };
+            let control = div()
+                .id(button.id())
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(46.))
+                .h_full()
+                .text_color(theme::muted())
+                .window_control_area(area)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                .when(corner && side == Side::Left && index == 0, |c| c.rounded_tl(ROUNDING))
+                .when(corner && side == Side::Right && index == last, |c| {
+                    c.rounded_tr(ROUNDING)
+                })
+                .child(label);
+            match button {
+                WindowButton::Minimize => control
+                    .hover(|c| c.bg(theme::tab_hover()))
+                    .on_click(|_, window, _| window.minimize_window()),
+                WindowButton::Maximize => control
+                    .hover(|c| c.bg(theme::tab_hover()))
+                    .on_click(|_, window, _| window.zoom_window()),
+                WindowButton::Close => control
+                    .hover(|c| c.bg(theme::close_hover()).text_color(theme::foreground()))
+                    .on_click(|_, window, _| window.remove_window()),
+            }
+        }))
 }
 
 /// Lets a window that draws its own decorations be resized from its edges: from the room around
