@@ -919,11 +919,11 @@ fn window_controls(
         .flex_none()
         .h_full()
         .children(buttons.into_iter().enumerate().map(|(index, button)| {
-            let (label, area) = match button {
-                WindowButton::Minimize => ("—", WindowControlArea::Min),
-                WindowButton::Maximize if window.is_maximized() => ("❐", WindowControlArea::Max),
-                WindowButton::Maximize => ("□", WindowControlArea::Max),
-                WindowButton::Close => ("✕", WindowControlArea::Close),
+            let (label, name, area) = match button {
+                WindowButton::Minimize => ("—", "Minimize", WindowControlArea::Min),
+                WindowButton::Maximize if window.is_maximized() => ("❐", "Restore Down", WindowControlArea::Max),
+                WindowButton::Maximize => ("□", "Maximize", WindowControlArea::Max),
+                WindowButton::Close => ("✕", "Close", WindowControlArea::Close),
             };
             let control = div()
                 .id(button.id())
@@ -934,6 +934,7 @@ fn window_controls(
                 .h_full()
                 .text_color(theme::muted())
                 .window_control_area(area)
+                .tooltip(tooltip(name))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                 .when(corner && side == Side::Left && index == 0, |c| c.rounded_tl(ROUNDING))
