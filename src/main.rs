@@ -51,7 +51,9 @@ fn main() {
         cx.text_system()
             .add_fonts(terminal_view::fonts())
             .expect("load the terminal's font");
-        cx.set_global(settings::Settings::load());
+        let settings = settings::Settings::load();
+        theme::set(settings.theme);
+        cx.set_global(settings);
         bind_keys(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

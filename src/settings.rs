@@ -7,6 +7,8 @@ use anyhow::{Context, Result};
 use gpui::{App, Global};
 use serde::{Deserialize, Serialize};
 
+use crate::theme::Theme;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -14,6 +16,10 @@ pub struct Settings {
     pub font_size: f32,
     /// How many lines of history each terminal keeps beyond its screen, roughly.
     pub scrollback_lines: usize,
+    /// The app's colors and the terminals' palette. One it doesn't know is the default, rather
+    /// than the whole file being ignored for it.
+    #[serde(deserialize_with = "lenient_theme")]
+    pub theme: Theme,
 }
 
 impl Default for Settings {
@@ -22,6 +28,7 @@ impl Default for Settings {
             font_size: 14.,
             // GNOME Terminal's.
             scrollback_lines: 10_000,
+            theme: Theme::Default,
         }
     }
 }
@@ -75,6 +82,15 @@ impl Settings {
     }
 }
 
+/// The theme named, or the default one, with a warning, if there's none by that name.
+fn lenient_theme<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Theme, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(Theme::deserialize(&value).unwrap_or_else(|_| {
+        eprintln!("ignoring the theme {value}: it's \"default\" or \"ubuntu\"");
+        Theme::default()
+    }))
+}
+
 fn path() -> Option<PathBuf> {
     Some(dirs::config_dir()?.join("deskconn-terminal").join("settings.json"))
 }
@@ -87,5 +103,14 @@ mod tests {
     fn missing_fields_are_defaults() {
         let settings: Settings = serde_json::from_str("{}").unwrap();
         assert_eq!(settings, Settings::default());
+    }
+
+    #[test]
+    fn an_unknown_theme_keeps_the_other_settings() {
+        let settings: Settings = serde_json::from_str(r#"{"font_size": 20, "theme": "Ubuntu"}"#).unwrap();
+        assert_eq!(settings.font_size, 20.);
+        assert_eq!(settings.theme, Theme::Default);
+        let settings: Settings = serde_json::from_str(r#"{"theme": "ubuntu"}"#).unwrap();
+        assert_eq!(settings.theme, Theme::Ubuntu);
     }
 }

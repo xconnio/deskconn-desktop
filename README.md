@@ -72,7 +72,8 @@ Settings are kept in `settings.json`, in `~/.config/deskconn-terminal` on Linux 
 ```json
 {
   "font_size": 14.0,
-  "scrollback_lines": 10000
+  "scrollback_lines": 10000,
+  "theme": "default"
 }
 ```
 
@@ -81,6 +82,8 @@ Settings are kept in `settings.json`, in `~/.config/deskconn-terminal` on Linux 
   default. It's approximate: history is dropped in blocks of several hundred lines, so up to a
   block fewer may stay. A long line that wraps counts once per row it takes. A change applies to
   tabs opened afterward.
+- `theme`: the colors, `"default"` or `"ubuntu"`. `"ubuntu"` is the dark palette of Ubuntu 26.04's
+  terminal, white on aubergine. A change applies when the app next starts.
 
 ## Notes
 

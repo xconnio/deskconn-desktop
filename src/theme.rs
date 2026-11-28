@@ -1,67 +1,148 @@
-//! The app's colors, and the terminal's palette.
+//! The app's colors, and the terminal's palette, in the theme picked in the settings.
+
+use std::sync::OnceLock;
 
 use ghostty_vt::style::{Palette, RgbColor};
-use gpui::{Hsla, Rgba, hsla, rgb};
+use gpui::{Hsla, Rgba, rgb};
+use serde::{Deserialize, Serialize};
 
-const BACKGROUND: u32 = 0x1e1e1e;
-const FOREGROUND: u32 = 0xd4d4d4;
+/// A theme, by the name it has in `settings.json`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    #[default]
+    Default,
+    /// The dark Ubuntu palette of Ubuntu 26.04's terminal, Ptyxis: white on aubergine.
+    Ubuntu,
+}
 
-/// The 16 ANSI colors: normal, then bright. The rest of the 256 are libghostty's.
-const ANSI: [u32; 16] = [
-    0x000000, 0xcd3131, 0x0dbc79, 0xe5e510, 0x2472c8, 0xbc3fbc, 0x11a8cd, 0xe5e5e5, 0x666666, 0xf14c4c, 0x23d18b,
-    0xf5f543, 0x3b8eea, 0xd670d6, 0x29b8db, 0xffffff,
-];
+struct Colors {
+    background: u32,
+    foreground: u32,
+    /// The 16 ANSI colors: normal, then bright. The rest of the 256 are libghostty's.
+    ansi: [u32; 16],
+    titlebar: u32,
+    tab_active: u32,
+    tab_hover: u32,
+    border: u32,
+    muted: u32,
+    error: u32,
+    /// What's selected in the terminal is drawn over with this.
+    selection: Hsla,
+    close_hover: u32,
+}
+
+const DEFAULT: Colors = Colors {
+    background: 0x1e1e1e,
+    foreground: 0xd4d4d4,
+    ansi: [
+        0x000000, 0xcd3131, 0x0dbc79, 0xe5e510, 0x2472c8, 0xbc3fbc, 0x11a8cd, 0xe5e5e5, 0x666666, 0xf14c4c, 0x23d18b,
+        0xf5f543, 0x3b8eea, 0xd670d6, 0x29b8db, 0xffffff,
+    ],
+    titlebar: 0x141416,
+    tab_active: 0x1e1e1e,
+    tab_hover: 0x26262a,
+    border: 0x2c2c30,
+    muted: 0x94a3b8,
+    error: 0xf87171,
+    selection: Hsla {
+        h: 0.58,
+        s: 0.6,
+        l: 0.6,
+        a: 0.3,
+    },
+    close_hover: 0xc42b1c,
+};
+
+/// Ptyxis's "Ubuntu" palette, dark, as Ubuntu 26.04 ships it; the app around it in aubergines.
+const UBUNTU: Colors = Colors {
+    background: 0x300a24,
+    foreground: 0xffffff,
+    ansi: [
+        0x1b1b1b, 0xcc1a12, 0x4e9a06, 0xc4a000, 0x3667a6, 0x7f5985, 0x06989a, 0xd5d5d5, 0x838383, 0xf93632, 0x8ae234,
+        0xfce94f, 0x729fcf, 0xad7fa8, 0x34e2e2, 0xeeeeec,
+    ],
+    titlebar: 0x220619,
+    tab_active: 0x300a24,
+    tab_hover: 0x3c1430,
+    border: 0x4a1f3d,
+    muted: 0xb8a2b2,
+    error: 0xf93632,
+    // White, as Ptyxis draws it.
+    selection: Hsla {
+        h: 0.,
+        s: 0.,
+        l: 1.,
+        a: 0.25,
+    },
+    close_hover: 0xc42b1c,
+};
+
+static CURRENT: OnceLock<Theme> = OnceLock::new();
+
+/// Picks the theme for the app, once, before it draws anything. Later calls are ignored.
+pub fn set(theme: Theme) {
+    let _ = CURRENT.set(theme);
+}
+
+fn colors() -> &'static Colors {
+    match CURRENT.get().copied().unwrap_or_default() {
+        Theme::Default => &DEFAULT,
+        Theme::Ubuntu => &UBUNTU,
+    }
+}
 
 pub fn background() -> Hsla {
-    rgb(BACKGROUND).into()
+    rgb(colors().background).into()
 }
 
 pub fn foreground() -> Hsla {
-    rgb(FOREGROUND).into()
+    rgb(colors().foreground).into()
 }
 
 pub fn titlebar() -> Hsla {
-    rgb(0x141416).into()
+    rgb(colors().titlebar).into()
 }
 
 pub fn tab_active() -> Hsla {
-    rgb(0x1e1e1e).into()
+    rgb(colors().tab_active).into()
 }
 
 pub fn tab_hover() -> Hsla {
-    rgb(0x26262a).into()
+    rgb(colors().tab_hover).into()
 }
 
 pub fn border() -> Hsla {
-    rgb(0x2c2c30).into()
+    rgb(colors().border).into()
 }
 
 pub fn muted() -> Hsla {
-    rgb(0x94a3b8).into()
+    rgb(colors().muted).into()
 }
 
 pub fn error() -> Hsla {
-    rgb(0xf87171).into()
+    rgb(colors().error).into()
 }
 
 /// What's selected in the terminal is drawn over with this.
 pub fn selection() -> Hsla {
-    hsla(0.58, 0.6, 0.6, 0.3)
+    colors().selection
 }
 
 pub fn close_hover() -> Hsla {
-    rgb(0xc42b1c).into()
+    rgb(colors().close_hover).into()
 }
 
 /// The terminal's default foreground and background.
 pub fn terminal_colors() -> (RgbColor, RgbColor) {
-    (to_rgb(FOREGROUND), to_rgb(BACKGROUND))
+    let colors = colors();
+    (to_rgb(colors.foreground), to_rgb(colors.background))
 }
 
-/// The terminal's palette: libghostty's, with the app's ANSI colors.
+/// The terminal's palette: libghostty's, with the theme's ANSI colors.
 pub fn palette(default: Palette) -> Palette {
     let mut palette = default;
-    for (slot, color) in palette.0.iter_mut().zip(ANSI) {
+    for (slot, color) in palette.0.iter_mut().zip(colors().ansi) {
         *slot = to_rgb(color);
     }
     palette
@@ -80,4 +161,15 @@ pub fn to_hsla(c: RgbColor) -> Hsla {
 fn to_rgb(c: u32) -> RgbColor {
     let [_, r, g, b] = c.to_be_bytes();
     RgbColor { r, g, b }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn themes_are_named_in_lowercase() {
+        assert_eq!(serde_json::from_str::<Theme>("\"ubuntu\"").unwrap(), Theme::Ubuntu);
+        assert_eq!(serde_json::to_string(&Theme::Default).unwrap(), "\"default\"");
+    }
 }
