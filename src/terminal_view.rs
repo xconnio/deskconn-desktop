@@ -1060,7 +1060,7 @@ impl Render for TerminalView {
 }
 
 /// How a menu shows a keystroke: "Ctrl+Shift+C", or "⇧⌘C" on macOS.
-fn shortcut_label(keystroke: &gpui::KeybindingKeystroke) -> String {
+pub fn shortcut_label(keystroke: &gpui::KeybindingKeystroke) -> String {
     let m = keystroke.modifiers();
     let mut chars = keystroke.key().chars();
     let key: String = chars

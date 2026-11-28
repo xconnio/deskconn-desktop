@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, Bounds, BoxShadow, Context, CursorStyle, Decorations, Entity, FocusHandle, Focusable,
+    AnyElement, App, Bounds, BoxShadow, Context, CursorStyle, Decorations, Entity, EntityId, FocusHandle, Focusable,
     HitboxBehavior, MouseButton, MouseDownEvent, Pixels, ResizeEdge, SharedString, TextRun, Tiling, Window,
     WindowButton, WindowButtonLayout, WindowControlArea, actions, anchored, canvas, deferred, div, font, hsla, point,
     prelude::*, px, svg,
@@ -14,7 +14,7 @@ use gpui::{
 
 use crate::daemon::{self, Machine};
 use crate::palette::{MachinePalette, Picked};
-use crate::terminal_view::{Closed, TerminalView};
+use crate::terminal_view::{Closed, TerminalView, shortcut_label};
 use crate::theme;
 
 actions!(
@@ -64,6 +64,8 @@ pub struct Workspace {
     /// Why the machines couldn't be listed.
     error: Option<String>,
     focus: FocusHandle,
+    /// The tab whose close button the mouse is on: its own tooltip is hidden meanwhile.
+    hovered_close: Rc<Cell<Option<EntityId>>>,
     /// Whether the mouse was pressed on the titlebar, to move the window if it's dragged.
     dragging: bool,
     /// The sessions of the tabs closed, as they end.
@@ -82,6 +84,7 @@ impl Workspace {
             palette: None,
             error: None,
             focus: cx.focus_handle(),
+            hovered_close: Rc::default(),
             dragging: false,
             ending: Vec::new(),
         };
@@ -352,10 +355,13 @@ impl Workspace {
             .child(
                 with_tabs(button("new-tab", "icons/plus.svg"))
                     .ml_1()
+                    .tooltip(tooltip("New Tab"))
                     .on_click(cx.listener(|this, _, window, cx| this.new_tab(&NewTab, window, cx))),
             )
             .child(
                 with_tabs(button("machines", "icons/chevron-down.svg"))
+                    // The menu says as much, once it's open.
+                    .when(!self.menu, |button| button.tooltip(tooltip("New Tab On…")))
                     .on_click(cx.listener(|this, _, _, cx| {
                         if !this.menu {
                             this.load_machines();
@@ -369,7 +375,7 @@ impl Workspace {
                             .absolute()
                             .size_full()
                     })
-                    .when(self.menu, |button| button.child(self.render_menu(cx))),
+                    .when(self.menu, |button| button.child(self.render_menu(window, cx))),
             )
             // Room to drag the window by, however many tabs there are; a tab dropped here goes last.
             .child(div().flex_1().min_w(px(48.)).h_full().on_drop(cx.listener(
@@ -421,11 +427,15 @@ impl Workspace {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| this.activate(index, window, cx)))
-            // The whole of the label, which the tab may cut off, as it is: the title can change
-            // while the tooltip shows.
+            // The whole of the label, which the tab may cut off, unless the close button has its own.
             .tooltip({
+                let hovered_close = self.hovered_close.clone();
                 let view = view.downgrade();
-                live_tooltip(move |cx| view.read_with(cx, |view, _| tab_label(view)).ok())
+                // The label as it is, as the title can change while the tooltip shows.
+                live_tooltip(move |cx| {
+                    let hidden = hovered_close.get() == Some(id);
+                    view.read_with(cx, |view, _| tab_label(view)).ok().filter(|_| !hidden)
+                })
             })
             .on_drag(
                 DraggedTab {
@@ -454,6 +464,15 @@ impl Workspace {
             .child(div().flex_1().min_w_0().truncate().child(label))
             .child(
                 button(("close-tab", id), "icons/close.svg")
+                    .tooltip(tooltip("Close Tab"))
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        if *hovered {
+                            this.hovered_close.set(Some(id));
+                        } else if this.hovered_close.get() == Some(id) {
+                            this.hovered_close.set(None);
+                        }
+                        cx.notify();
+                    }))
                     .invisible()
                     .group_hover("tab", |button| button.visible())
                     .when(active, |button| button.visible())
@@ -461,7 +480,28 @@ impl Workspace {
             )
     }
 
-    fn render_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_menu(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let shortcut = window.highest_precedence_binding_for_action(&NewTabOn).map(|binding| {
+            let keys: Vec<_> = binding.keystrokes().iter().map(shortcut_label).collect();
+            keys.join(" ")
+        });
+        // What the menu is for, and the keys that open the same choice by name.
+        let heading = div()
+            .flex()
+            .justify_between()
+            .gap_6()
+            .px_3()
+            .pt_1p5()
+            .pb_1()
+            .text_xs()
+            .text_color(theme::muted())
+            .child("New Tab On")
+            .children(shortcut);
+        // Why there are no machines to show, when listing them failed.
+        let empty = self.machines.is_empty().then(|| match &self.error {
+            Some(error) => (theme::error(), SharedString::from(error.clone())),
+            None => (theme::muted(), "No machines".into()),
+        });
         let items = self.machines.iter().enumerate().map(|(index, machine)| {
             let machine = machine.clone();
             div()
@@ -500,7 +540,19 @@ impl Workspace {
                             cx.notify();
                         }
                     }))
-                    .children(items),
+                    .child(heading)
+                    .children(items)
+                    .when_some(empty, |menu, (color, message)| {
+                        menu.child(
+                            div()
+                                .max_w(px(320.))
+                                .px_3()
+                                .py_1p5()
+                                .text_sm()
+                                .text_color(color)
+                                .child(message),
+                        )
+                    }),
             ),
         )
     }
@@ -680,15 +732,22 @@ const TOOLTIP_TEXT: Pixels = px(14.);
 /// How far below the pointer's tip a tooltip goes, to be clear of the pointer.
 const TOOLTIP_BELOW: Pixels = px(20.);
 
-/// What a tooltip says, read as it's drawn: nothing once what it was for is gone.
+/// What a tooltip says, read as it's drawn: nothing while it's hidden, as when another
+/// tooltip takes its place, or once what it was for is gone.
 type TooltipText = Rc<dyn Fn(&App) -> Option<SharedString>>;
 
-/// A tab's label, shown as the mouse rests on the tab: in full, unless it's past a few lines.
-/// It's centered below the pointer, or as near as fits.
+/// What something is, shown as the mouse rests on it: a tab's label in full, unless it's past a
+/// few lines, or what a button does. It's centered below the pointer, or as near as fits.
 struct Tooltip {
     text: TooltipText,
     /// Where the pointer was across the window when it showed: GPUI puts the tooltip there.
     pointer: Pixels,
+}
+
+/// Builds a tooltip that says text, for an element's `tooltip`.
+fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+    let text = text.into();
+    live_tooltip(move |_| Some(text.clone()))
 }
 
 /// Builds a tooltip that says what text gives as it's drawn, for an element's `tooltip`.

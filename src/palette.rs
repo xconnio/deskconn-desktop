@@ -118,7 +118,7 @@ impl Render for MachinePalette {
         let caret = div().w(px(1.)).h(px(16.)).bg(theme::foreground());
         // The caret goes after what's typed, or before the hint while nothing is.
         let field = if self.query.is_empty() {
-            vec![caret, div().text_color(theme::muted()).child("Open a tab on…")]
+            vec![caret, div().text_color(theme::muted()).child("New Tab On…")]
         } else {
             vec![div().text_color(theme::foreground()).child(self.query.clone()), caret]
         };
