@@ -55,4 +55,4 @@ jobs:
           git commit -am "Release $VERSION"
           git push origin "$branch"
           gh pr create --base main --head "$branch" --title "Release $VERSION" \
-            --body "Bumps the apps to $VERSION. Merging this builds them and their snaps, and publishes the v$VERSION GitHub release."
+            --body "Bumps the apps to $VERSION. Merging this builds them and publishes the v$VERSION GitHub release."

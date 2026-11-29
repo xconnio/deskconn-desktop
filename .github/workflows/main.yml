@@ -136,9 +136,10 @@ jobs:
             SNAP_VERSION="${release_version:-}" \
             SNAPCRAFT="sudo snapcraft" SNAPCRAFT_ARGS=--destructive-mode
 
+      # Not part of a GitHub release: the snaps are only for trying out, from the run.
       - uses: actions/upload-artifact@v4
         with:
-          name: release-snaps
+          name: snaps
           retention-days: 90
           path: '*.snap'
 
@@ -170,7 +171,8 @@ jobs:
 
   # Releases the apps' version, in Cargo.toml's [workspace.package], once it lands on main without
   # a tag yet, i.e. after merging a "Prepare release" pull request (or any other version bump):
-  # both apps, for Linux and macOS, and their snaps.
+  # both apps, for Linux and macOS. It waits for the snaps to pack too, for a release not to go out
+  # with snaps that don't, though they aren't part of it.
   release:
     if: github.event_name == 'push'
     needs: [linux, macos, snaps]

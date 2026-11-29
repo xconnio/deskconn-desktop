@@ -51,8 +51,8 @@ make snap-desktop   # DeskConn Desktop's snap
 
 The apps share one version, in `Cargo.toml`'s `[workspace.package]`, and are released together.
 Run the **Prepare release** workflow with the new version: it opens a pull request that bumps it.
-Merging that publishes the `v<version>` GitHub release, with both apps for Linux and macOS and
-their snaps.
+Merging that publishes the `v<version>` GitHub release, with both apps for Linux and macOS. The
+snaps are built too, but aren't part of the release: CI keeps them with each run, to try out.
 
 ## Notes
 
