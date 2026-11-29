@@ -5,17 +5,17 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
+use deskconn_ui::widgets::{button, live_tooltip, shortcut_label, tooltip};
+use deskconn_ui::window::{self, Corners, Side, WindowDrag, window_controls};
 use gpui::{
-    AnyElement, App, Bounds, BoxShadow, Context, CursorStyle, Decorations, Entity, EntityId, FocusHandle, Focusable,
-    HitboxBehavior, MouseButton, MouseDownEvent, Pixels, ResizeEdge, SharedString, TextRun, Tiling, Window,
-    WindowButton, WindowButtonLayout, WindowControlArea, actions, anchored, canvas, deferred, div, font, hsla, point,
-    prelude::*, px, svg,
+    AnyElement, App, Bounds, Context, Entity, EntityId, FocusHandle, Focusable, MouseButton, MouseDownEvent, Pixels,
+    SharedString, Tiling, Window, actions, anchored, canvas, deferred, div, prelude::*, px,
 };
 
 use crate::daemon::{self, Machine};
 use crate::palette::{MachinePalette, Picked};
 use crate::settings_view::{self, OpenSettings, SettingsView};
-use crate::terminal_view::{Closed, TerminalView, shortcut_label};
+use crate::terminal_view::{Closed, TerminalView};
 use crate::theme;
 
 actions!(
@@ -40,15 +40,6 @@ pub struct ActivateTab(pub usize);
 const TITLEBAR_HEIGHT: Pixels = px(42.);
 /// A tab's width, while there's room for the tabs.
 const TAB_WIDTH: Pixels = px(240.);
-/// The room around a window that draws its own decorations, for its shadow and its resize
-/// handles.
-const SHADOW: Pixels = px(10.);
-/// How far past its border such a window can be grabbed to resize it, and how much further at
-/// its corners.
-const RESIZE_INSIDE: Pixels = px(3.);
-const RESIZE_CORNER: Pixels = px(8.);
-/// The rounding of such a window's corners.
-const ROUNDING: Pixels = px(10.);
 /// How long closing the window waits for the sessions to end.
 const QUIT_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -71,8 +62,8 @@ pub struct Workspace {
     focus: FocusHandle,
     /// The tab whose close button the mouse is on: its own tooltip is hidden meanwhile.
     hovered_close: Rc<Cell<Option<EntityId>>>,
-    /// Whether the mouse was pressed on the titlebar, to move the window if it's dragged.
-    dragging: bool,
+    /// Moving the window by its title bar.
+    drag: WindowDrag,
     /// The sessions of the tabs closed, as they end.
     ending: Vec<tokio::task::JoinHandle<()>>,
 }
@@ -91,7 +82,7 @@ impl Workspace {
             error: None,
             focus: cx.focus_handle(),
             hovered_close: Rc::default(),
-            dragging: false,
+            drag: WindowDrag::default(),
             ending: Vec::new(),
         };
         match daemon::config_dir() {
@@ -324,9 +315,9 @@ impl Workspace {
                 button.self_end().mb(px(4.))
             }
         };
-        let buttons = (!mac).then(|| cx.button_layout().unwrap_or(DEFAULT_BUTTONS));
+        let buttons = window::button_layout(cx);
 
-        div()
+        let bar = div()
             .id("titlebar")
             .flex()
             .flex_row()
@@ -336,7 +327,7 @@ impl Workspace {
             .w_full()
             .relative()
             .bg(theme::titlebar())
-            .when_some(tiling, |bar, tiling| rounded(bar, tiling, true, false))
+            .when_some(tiling, |bar, tiling| window::rounded(bar, tiling, Corners::TOP))
             // The line between the titlebar and the terminal, drawn first so that the active tab
             // goes over it, into the terminal.
             .child(
@@ -348,30 +339,9 @@ impl Workspace {
                     .h(px(1.))
                     .bg(theme::border()),
             )
-            .when(mac, |bar| bar.pl(px(80.)))
-            .window_control_area(WindowControlArea::Drag)
-            // The window moves once the mouse drags it, so that a double click reaches the app.
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = true))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = false))
-            .on_mouse_down_out(cx.listener(|this, _, _, _| this.dragging = false))
-            .on_mouse_move(cx.listener(|this, _, window, _| {
-                if std::mem::take(&mut this.dragging) {
-                    window.start_window_move();
-                }
-            }))
-            .on_click(|event, window, _| {
-                if event.click_count() == 2 {
-                    if cfg!(target_os = "macos") {
-                        window.titlebar_double_click();
-                    } else if cfg!(target_os = "linux") || cfg!(target_os = "freebsd") {
-                        window.zoom_window();
-                    }
-                }
-            })
-            // Tabs and buttons keep their clicks, so only the bar's empty room opens the window menu.
-            .on_mouse_down(MouseButton::Right, |event, window, _| {
-                window.show_window_menu(event.position)
-            })
+            .when(mac, |bar| bar.pl(px(80.)));
+        // Tabs and buttons keep their clicks, so only the bar's empty room moves the window.
+        window::draggable(bar, &self.drag)
             .when_some(buttons, |bar, buttons| {
                 bar.child(window_controls(&buttons.left, Side::Left, tiling, window))
             })
@@ -655,11 +625,7 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tiling = match window.window_decorations() {
-            Decorations::Client { tiling } => Some(tiling),
-            Decorations::Server => None,
-        };
-        window.set_client_inset(if tiling.is_some() { SHADOW } else { px(0.) });
+        let tiling = window::tiling(window);
 
         let body = match self.tabs.get(self.active) {
             Some(view) => div().flex_1().min_h_0().child(view.clone()).into_any_element(),
@@ -712,48 +678,8 @@ impl Render for Workspace {
                         .child(settings),
                 )
             });
-        let Some(tiling) = tiling else {
-            return content.into_any_element();
-        };
-
-        // A window that draws its own decorations: rounded, with a border, and a shadow in the
-        // room around it, but for the sides against a screen edge or another window.
-        let content = rounded(content, tiling, true, true)
-            .border_color(theme::border())
-            .when(!tiling.top, |div| div.border_t_1())
-            .when(!tiling.bottom, |div| div.border_b_1())
-            .when(!tiling.left, |div| div.border_l_1())
-            .when(!tiling.right, |div| div.border_r_1())
-            .when(!tiling.is_tiled(), |div| {
-                div.shadow(vec![BoxShadow {
-                    color: hsla(0., 0., 0., 0.4),
-                    offset: point(px(0.), px(0.)),
-                    blur_radius: SHADOW / 2.,
-                    spread_radius: px(0.),
-                }])
-            });
-        div()
-            .id("window")
-            .relative()
-            .size_full()
-            .when(!tiling.top, |div| div.pt(SHADOW))
-            .when(!tiling.bottom, |div| div.pb(SHADOW))
-            .when(!tiling.left, |div| div.pl(SHADOW))
-            .when(!tiling.right, |div| div.pr(SHADOW))
-            .child(content)
-            .child(resize_handles(tiling))
-            .into_any_element()
+        window::frame(content, window)
     }
-}
-
-/// Rounds element's top or bottom corners, but for those against a screen edge or another
-/// window.
-fn rounded<E: Styled + FluentBuilder>(element: E, tiling: Tiling, top: bool, bottom: bool) -> E {
-    element
-        .when(top && !tiling.top && !tiling.left, |e| e.rounded_tl(ROUNDING))
-        .when(top && !tiling.top && !tiling.right, |e| e.rounded_tr(ROUNDING))
-        .when(bottom && !tiling.bottom && !tiling.left, |e| e.rounded_bl(ROUNDING))
-        .when(bottom && !tiling.bottom && !tiling.right, |e| e.rounded_br(ROUNDING))
 }
 
 /// A tab being dragged to another place among the tabs, drawn as it goes.
@@ -783,331 +709,10 @@ impl Render for DraggedTab {
     }
 }
 
-/// The most of a tab's label its tooltip shows. Programs can set titles of any length.
-const TOOLTIP_CHARS: usize = 200;
-
-/// A tooltip's widest, and the room around its text.
-const TOOLTIP_WIDTH: Pixels = px(480.);
-const TOOLTIP_PADDING: Pixels = px(8.);
-const TOOLTIP_TEXT: Pixels = px(14.);
-/// How far below the pointer's tip a tooltip goes, to be clear of the pointer.
-const TOOLTIP_BELOW: Pixels = px(20.);
-
-/// What a tooltip says, read as it's drawn: nothing while it's hidden, as when another
-/// tooltip takes its place, or once what it was for is gone.
-type TooltipText = Rc<dyn Fn(&App) -> Option<SharedString>>;
-
-/// What something is, shown as the mouse rests on it: a tab's label in full, unless it's past a
-/// few lines, or what a button does. It's centered below the pointer, or as near as fits.
-struct Tooltip {
-    text: TooltipText,
-    /// Where the pointer was across the window when it showed: GPUI puts the tooltip there.
-    pointer: Pixels,
-}
-
-/// Builds a tooltip that says text, for an element's `tooltip`.
-pub fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
-    let text = text.into();
-    live_tooltip(move |_| Some(text.clone()))
-}
-
-/// Builds a tooltip that says what text gives as it's drawn, for an element's `tooltip`.
-fn live_tooltip(
-    text: impl Fn(&App) -> Option<SharedString> + 'static,
-) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
-    let text: TooltipText = Rc::new(text);
-    move |window, cx| {
-        let tooltip = Tooltip {
-            text: text.clone(),
-            pointer: window.mouse_position().x,
-        };
-        cx.new(|_| tooltip).into()
-    }
-}
-
 /// What a tab says: its machine, and the title its shell gave it, if any.
 fn tab_label(view: &TerminalView) -> SharedString {
     match &view.title {
         Some(title) if !title.is_empty() => format!("{} · {title}", view.machine.label()).into(),
         _ => view.machine.label().to_owned().into(),
-    }
-}
-
-/// How far left of GPUI's place for a tooltip it goes to be centered on the pointer, keeping
-/// inside the window. GPUI puts it just right of the pointer, or left of it if it doesn't fit.
-fn tooltip_shift(pointer: Pixels, width: Pixels, window: Pixels) -> Pixels {
-    let mut placed = pointer + px(1.);
-    if placed + width > window {
-        placed = if pointer - width - px(1.) >= px(0.) {
-            pointer - width - px(1.)
-        } else {
-            px(0.)
-        };
-    }
-    let centered = (pointer - width / 2.).min(window - width).max(px(0.));
-    placed - centered
-}
-
-/// The label on one line, without control characters, cut short with an ellipsis if it's past
-/// what a tooltip shows.
-fn shortened(label: &str) -> SharedString {
-    let label = label
-        .split(char::is_control)
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    match label.char_indices().nth(TOOLTIP_CHARS) {
-        Some((end, _)) => format!("{}…", &label[..end]).into(),
-        None => label.into(),
-    }
-}
-
-impl Render for Tooltip {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(label) = (self.text)(cx) else {
-            return div();
-        };
-        let label = shortened(&label);
-        let run = TextRun {
-            len: label.len(),
-            font: font(".SystemUIFont"),
-            color: theme::foreground(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let text = window
-            .text_system()
-            .shape_line(label.clone(), TOOLTIP_TEXT, &[run], None);
-        // Its width is set to what's measured, rounded up so that the text isn't wrapped for a
-        // fraction of a pixel, so as to know how far to move it to be centered.
-        let width = (text.width.ceil() + (TOOLTIP_PADDING + px(1.)) * 2.).min(TOOLTIP_WIDTH);
-        let shift = tooltip_shift(self.pointer, width, window.viewport_size().width);
-        div().pt(TOOLTIP_BELOW).child(
-            div()
-                .relative()
-                .left(-shift)
-                .w(width)
-                .px(TOOLTIP_PADDING)
-                .py_1()
-                .bg(theme::titlebar())
-                .border_1()
-                .border_color(theme::border())
-                .rounded_md()
-                .shadow_md()
-                .font_family(".SystemUIFont")
-                .text_size(TOOLTIP_TEXT)
-                .text_color(theme::foreground())
-                .line_clamp(3)
-                .text_ellipsis()
-                .child(label),
-        )
-    }
-}
-
-/// A small titlebar button, with one of the app's icons.
-pub fn button(id: impl Into<gpui::ElementId>, icon: &'static str) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .group("button")
-        .flex()
-        .items_center()
-        .justify_center()
-        .flex_none()
-        .size(px(28.))
-        .rounded_md()
-        .hover(|button| button.bg(theme::tab_hover()))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        // An icon's color is its own, not the button's.
-        .child(
-            svg()
-                .path(icon)
-                .size(px(16.))
-                .text_color(theme::muted())
-                .group_hover("button", |icon| icon.text_color(theme::foreground())),
-        )
-}
-
-/// The buttons where the desktop doesn't say: minimize, maximize and close, on the right.
-const DEFAULT_BUTTONS: WindowButtonLayout = WindowButtonLayout {
-    left: [None; 3],
-    right: [
-        Some(WindowButton::Minimize),
-        Some(WindowButton::Maximize),
-        Some(WindowButton::Close),
-    ],
-};
-
-/// Which end of the titlebar buttons are at.
-#[derive(Clone, Copy, PartialEq)]
-enum Side {
-    Left,
-    Right,
-}
-
-/// The buttons to minimize, maximize and close the window, for platforms that leave drawing them
-/// to the app: those of one side of the desktop's layout, in its order, leaving out what the
-/// window can't do. The button in the corner is rounded with the window.
-fn window_controls(
-    buttons: &[Option<WindowButton>],
-    side: Side,
-    tiling: Option<Tiling>,
-    window: &Window,
-) -> impl IntoElement {
-    let can = window.window_controls();
-    let buttons: Vec<_> = buttons
-        .iter()
-        .flatten()
-        .copied()
-        .filter(|button| match button {
-            WindowButton::Minimize => can.minimize,
-            WindowButton::Maximize => can.maximize,
-            WindowButton::Close => true,
-        })
-        .collect();
-    let corner = tiling.is_some_and(|tiling| {
-        !tiling.top
-            && match side {
-                Side::Left => !tiling.left,
-                Side::Right => !tiling.right,
-            }
-    });
-    let last = buttons.len().saturating_sub(1);
-    div()
-        .flex()
-        .flex_row()
-        .flex_none()
-        .h_full()
-        .children(buttons.into_iter().enumerate().map(|(index, button)| {
-            let (label, name, area) = match button {
-                WindowButton::Minimize => ("—", "Minimize", WindowControlArea::Min),
-                WindowButton::Maximize if window.is_maximized() => ("❐", "Restore Down", WindowControlArea::Max),
-                WindowButton::Maximize => ("□", "Maximize", WindowControlArea::Max),
-                WindowButton::Close => ("✕", "Close", WindowControlArea::Close),
-            };
-            let control = div()
-                .id(button.id())
-                .flex()
-                .items_center()
-                .justify_center()
-                .w(px(46.))
-                .h_full()
-                .text_color(theme::muted())
-                .window_control_area(area)
-                .tooltip(tooltip(name))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                .when(corner && side == Side::Left && index == 0, |c| c.rounded_tl(ROUNDING))
-                .when(corner && side == Side::Right && index == last, |c| {
-                    c.rounded_tr(ROUNDING)
-                })
-                .child(label);
-            match button {
-                WindowButton::Minimize => control
-                    .hover(|c| c.bg(theme::tab_hover()))
-                    .on_click(|_, window, _| window.minimize_window()),
-                WindowButton::Maximize => control
-                    .hover(|c| c.bg(theme::tab_hover()))
-                    .on_click(|_, window, _| window.zoom_window()),
-                WindowButton::Close => control
-                    .hover(|c| c.bg(theme::close_hover()).text_color(theme::foreground()))
-                    .on_click(|_, window, _| window.remove_window()),
-            }
-        }))
-}
-
-/// Lets a window that draws its own decorations be resized from its edges: from the room around
-/// it, or just inside its border. Each edge and corner has a hitbox of its own, so that the
-/// pointer takes the right shape wherever it goes. Corners reach further, to be easier to grab,
-/// and sides against a screen edge or another window don't resize.
-fn resize_handles(tiling: Tiling) -> impl IntoElement {
-    canvas(
-        move |_, window, _| {
-            let size = window.viewport_size();
-            let side = SHADOW + RESIZE_INSIDE;
-            let corner = side + RESIZE_CORNER;
-            let (w, h) = (size.width, size.height);
-            let area = |x, y, width, height| Bounds::new(point(x, y), gpui::size(width, height));
-            let mut areas = Vec::new();
-            if !tiling.top {
-                areas.push((ResizeEdge::Top, area(px(0.), px(0.), w, side)));
-            }
-            if !tiling.bottom {
-                areas.push((ResizeEdge::Bottom, area(px(0.), h - side, w, side)));
-            }
-            if !tiling.left {
-                areas.push((ResizeEdge::Left, area(px(0.), px(0.), side, h)));
-            }
-            if !tiling.right {
-                areas.push((ResizeEdge::Right, area(w - side, px(0.), side, h)));
-            }
-            // Last, so that they're over the sides.
-            if !tiling.top && !tiling.left {
-                areas.push((ResizeEdge::TopLeft, area(px(0.), px(0.), corner, corner)));
-            }
-            if !tiling.top && !tiling.right {
-                areas.push((ResizeEdge::TopRight, area(w - corner, px(0.), corner, corner)));
-            }
-            if !tiling.bottom && !tiling.left {
-                areas.push((ResizeEdge::BottomLeft, area(px(0.), h - corner, corner, corner)));
-            }
-            if !tiling.bottom && !tiling.right {
-                areas.push((ResizeEdge::BottomRight, area(w - corner, h - corner, corner, corner)));
-            }
-            areas
-                .into_iter()
-                .map(|(edge, bounds)| (edge, window.insert_hitbox(bounds, HitboxBehavior::BlockMouse)))
-                .collect::<Vec<_>>()
-        },
-        |_, handles, window, _| {
-            for (edge, hitbox) in &handles {
-                window.set_cursor_style(resize_cursor(*edge), hitbox);
-            }
-            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                if !phase.bubble() || event.button != MouseButton::Left {
-                    return;
-                }
-                if let Some((edge, _)) = handles.iter().rev().find(|(_, hitbox)| hitbox.is_hovered(window)) {
-                    window.start_window_resize(*edge);
-                    cx.stop_propagation();
-                }
-            });
-        },
-    )
-    .absolute()
-    .size_full()
-}
-
-fn resize_cursor(edge: ResizeEdge) -> CursorStyle {
-    match edge {
-        ResizeEdge::Top | ResizeEdge::Bottom => CursorStyle::ResizeUpDown,
-        ResizeEdge::Left | ResizeEdge::Right => CursorStyle::ResizeLeftRight,
-        ResizeEdge::TopLeft | ResizeEdge::BottomRight => CursorStyle::ResizeUpLeftDownRight,
-        ResizeEdge::TopRight | ResizeEdge::BottomLeft => CursorStyle::ResizeUpRightDownLeft,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tooltips_cut_long_labels_short() {
-        let short = SharedString::from("office · vim notes.txt");
-        assert_eq!(shortened(&short), short);
-        assert_eq!(shortened("two\r\nlines\tand a tab"), "two lines and a tab");
-        let long = SharedString::from("é".repeat(TOOLTIP_CHARS + 50));
-        assert_eq!(shortened(&long), format!("{}…", "é".repeat(TOOLTIP_CHARS)));
-    }
-
-    #[test]
-    fn tooltips_are_centered_on_the_pointer_within_the_window() {
-        // GPUI puts it right of the pointer: it goes back half its width.
-        assert_eq!(tooltip_shift(px(500.), px(100.), px(1000.)), px(51.));
-        // Near the left edge, as far left as the window goes.
-        assert_eq!(tooltip_shift(px(20.), px(100.), px(1000.)), px(21.));
-        // Near the right edge, GPUI puts it left of the pointer, and it ends at the window's edge.
-        assert_eq!(tooltip_shift(px(980.), px(100.), px(1000.)), px(-21.));
     }
 }

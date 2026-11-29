@@ -1,0 +1,19 @@
+[package]
+name = "deskconn-ui"
+version = "0.1.0"
+description = "What the DeskConn desktop apps' windows share: frame, title bar, widgets and theme"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+# GPUI comes from git, which crates.io doesn't take.
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+dirs.workspace = true
+gpui.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

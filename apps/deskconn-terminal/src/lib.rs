@@ -1,8 +1,6 @@
 //! DeskConn Terminal: terminals on your DeskConn machines, through the local deskconn daemon.
 
 mod daemon;
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
-mod desktop;
 mod keys;
 mod links;
 mod mouse;
@@ -32,6 +30,16 @@ use crate::workspace::{
 /// The window's app ID, by which a desktop knows the app, and finds its icon.
 const APP_ID: &str = "io.xconn.deskconn.terminal";
 
+/// What a Linux desktop is told of the app.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+const DESKTOP_ENTRY: deskconn_ui::desktop::Entry = deskconn_ui::desktop::Entry {
+    app_id: APP_ID,
+    name: "DeskConn Terminal",
+    comment: "Terminals on your machines",
+    icon: include_bytes!("../assets/icon.png"),
+    categories: "System;TerminalEmulator;",
+};
+
 /// The runtime the sessions' connections run on.
 pub fn runtime() -> &'static tokio::runtime::Runtime {
     static RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
@@ -47,41 +55,43 @@ pub fn runtime() -> &'static tokio::runtime::Runtime {
 /// Runs the app alone, in a window of its own, until it's quit.
 pub fn run() {
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    if let Err(err) = desktop::register() {
+    if let Err(err) = deskconn_ui::desktop::register(&DESKTOP_ENTRY) {
         eprintln!("register with the desktop: {err:#}");
     }
-    gpui_platform::application().with_assets(Assets).run(|cx: &mut App| {
-        cx.text_system()
-            .add_fonts(terminal_view::fonts())
-            .expect("load the terminal's font");
-        let settings = settings::Settings::load();
-        theme::set(settings.theme);
-        cx.set_global(settings);
-        bind_keys(cx);
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
+    gpui_platform::application()
+        .with_assets(deskconn_ui::Assets)
+        .run(|cx: &mut App| {
+            cx.text_system()
+                .add_fonts(terminal_view::fonts())
+                .expect("load the terminal's font");
+            let settings = settings::Settings::load();
+            theme::set(settings.theme);
+            cx.set_global(settings);
+            bind_keys(cx);
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
 
-        let bounds = Bounds::centered(None, size(px(1100.), px(700.)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some("DeskConn Terminal".into()),
-                appears_transparent: true,
-                traffic_light_position: Some(point(px(12.), px(14.))),
-            }),
-            window_decorations: Some(WindowDecorations::Client),
-            app_id: Some(APP_ID.into()),
-            window_min_size: Some(size(px(360.), px(200.))),
-            ..Default::default()
-        };
-        cx.open_window(options, |window, cx| cx.new(|cx| Workspace::new(window, cx)))
-            .expect("open the window");
-        cx.activate(true);
-    });
+            let bounds = Bounds::centered(None, size(px(1100.), px(700.)), cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("DeskConn Terminal".into()),
+                    appears_transparent: true,
+                    traffic_light_position: Some(point(px(12.), px(14.))),
+                }),
+                window_decorations: Some(WindowDecorations::Client),
+                app_id: Some(APP_ID.into()),
+                window_min_size: Some(size(px(360.), px(200.))),
+                ..Default::default()
+            };
+            cx.open_window(options, |window, cx| cx.new(|cx| Workspace::new(window, cx)))
+                .expect("open the window");
+            cx.activate(true);
+        });
 }
 
 fn bind_keys(cx: &mut App) {
@@ -145,24 +155,4 @@ fn bind_keys(cx: &mut App) {
     cx.bind_keys(
         (0..tabs).map(|index| KeyBinding::new(&format!("{modifier}-{}", (index + 1) % 10), ActivateTab(index), None)),
     );
-}
-
-/// The app's icons, built into it.
-struct Assets;
-
-impl gpui::AssetSource for Assets {
-    fn load(&self, path: &str) -> gpui::Result<Option<std::borrow::Cow<'static, [u8]>>> {
-        let icon: &'static [u8] = match path {
-            "icons/plus.svg" => include_bytes!("../assets/icons/plus.svg"),
-            "icons/minus.svg" => include_bytes!("../assets/icons/minus.svg"),
-            "icons/chevron-down.svg" => include_bytes!("../assets/icons/chevron-down.svg"),
-            "icons/close.svg" => include_bytes!("../assets/icons/close.svg"),
-            _ => return Ok(None),
-        };
-        Ok(Some(icon.into()))
-    }
-
-    fn list(&self, _path: &str) -> gpui::Result<Vec<gpui::SharedString>> {
-        Ok(Vec::new())
-    }
 }

@@ -32,6 +32,7 @@ use crate::session::{self, Command, Event};
 use crate::settings::Settings;
 use crate::settings_view::OpenSettings;
 use crate::theme::{self, Theme};
+use deskconn_ui::widgets::shortcut_label;
 
 actions!(
     terminal,
@@ -1106,37 +1107,6 @@ impl Render for TerminalView {
                 .size_full(),
             )
             .children(self.menu.map(|menu| self.render_menu(menu, window, cx)))
-    }
-}
-
-/// How a menu shows a keystroke: "Ctrl+Shift+C", or "⇧⌘C" on macOS.
-pub fn shortcut_label(keystroke: &gpui::KeybindingKeystroke) -> String {
-    let m = keystroke.modifiers();
-    let mut chars = keystroke.key().chars();
-    let key: String = chars
-        .next()
-        .into_iter()
-        .flat_map(char::to_uppercase)
-        .chain(chars)
-        .collect();
-    if cfg!(target_os = "macos") {
-        let symbols = [(m.control, "⌃"), (m.alt, "⌥"), (m.shift, "⇧"), (m.platform, "⌘")];
-        symbols
-            .iter()
-            .filter(|(on, _)| *on)
-            .map(|(_, symbol)| *symbol)
-            .collect::<String>()
-            + &key
-    } else {
-        let names = [
-            (m.control, "Ctrl"),
-            (m.alt, "Alt"),
-            (m.shift, "Shift"),
-            (m.platform, "Super"),
-        ];
-        let mut parts: Vec<_> = names.iter().filter(|(on, _)| *on).map(|(_, name)| *name).collect();
-        parts.push(&key);
-        parts.join("+")
     }
 }
 

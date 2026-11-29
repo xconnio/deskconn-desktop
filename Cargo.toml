@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["apps/*"]
+members = ["apps/*", "crates/*"]
 
 [workspace.package]
 authors = ["XConnIO <info@xconn.io>"]
@@ -11,6 +11,7 @@ repository = "https://github.com/xconnio/deskconn-desktop"
 # The versions every crate here builds with: all of them on the same GPUI.
 [workspace.dependencies]
 anyhow = "1"
+deskconn-ui = { path = "crates/deskconn-ui" }
 base64 = "0.22"
 dirs = "6"
 futures = "0.3"

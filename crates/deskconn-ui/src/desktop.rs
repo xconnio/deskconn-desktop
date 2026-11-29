@@ -1,4 +1,4 @@
-//! Registers the app with a Linux desktop: an entry and an icon in the user's data directory,
+//! Registers an app with a Linux desktop: an entry and an icon in the user's data directory,
 //! as the desktop finds the window's icon by its app ID. This also lists the app among the others,
 //! to start from there.
 
@@ -7,21 +7,36 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-use crate::APP_ID;
-
-const ICON: &[u8] = include_bytes!("../assets/icon.png");
+/// What the desktop is told of an app.
+pub struct Entry {
+    /// The app ID its windows have, which the entry and the icon are named after.
+    pub app_id: &'static str,
+    pub name: &'static str,
+    pub comment: &'static str,
+    /// Its icon, a 512px PNG.
+    pub icon: &'static [u8],
+    /// Its categories, each followed by a semicolon.
+    pub categories: &'static str,
+}
 
 /// Writes the desktop entry and the icon, unless they're there or the app is a snap. The entry
 /// starts the executable it already does while that's still there, else this one: rewriting it
 /// has GNOME Shell load the app again, and lose track of the windows open, when another copy of
 /// the app is started.
-pub fn register() -> Result<()> {
+pub fn register(app: &Entry) -> Result<()> {
+    let Entry {
+        app_id,
+        name,
+        comment,
+        icon,
+        categories,
+    } = app;
     // A snap comes with its own.
     if std::env::var_os("SNAP").is_some() {
         return Ok(());
     }
     let data = dirs::data_dir().context("no data directory")?;
-    let path = data.join("applications").join(format!("{APP_ID}.desktop"));
+    let path = data.join("applications").join(format!("{app_id}.desktop"));
     let registered = std::fs::read_to_string(&path)
         .ok()
         .and_then(|entry| registered_exe(&entry))
@@ -40,18 +55,18 @@ pub fn register() -> Result<()> {
     let entry = format!(
         "[Desktop Entry]\n\
          Type=Application\n\
-         Name=DeskConn Terminal\n\
-         Comment=Terminals on your machines\n\
+         Name={name}\n\
+         Comment={comment}\n\
          Exec={}\n\
-         Icon={APP_ID}\n\
-         StartupWMClass={APP_ID}\n\
-         Categories=System;TerminalEmulator;\n",
+         Icon={app_id}\n\
+         StartupWMClass={app_id}\n\
+         Categories={categories}\n",
         exec_quote(&exe.to_string_lossy())
     );
     write_if_changed(&path, entry.as_bytes())?;
     write_if_changed(
-        &data.join("icons/hicolor/512x512/apps").join(format!("{APP_ID}.png")),
-        ICON,
+        &data.join("icons/hicolor/512x512/apps").join(format!("{app_id}.png")),
+        icon,
     )
 }
 

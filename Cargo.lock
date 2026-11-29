@@ -1425,6 +1425,7 @@ version = "0.3.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "deskconn-ui",
  "dirs",
  "futures",
  "ghostty-vt",
@@ -1437,6 +1438,17 @@ dependencies = [
  "xconn",
  "xconn-crypto",
  "zeroize",
+]
+
+[[package]]
+name = "deskconn-ui"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dirs",
+ "gpui",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

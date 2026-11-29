@@ -9,7 +9,7 @@ use gpui::{
 use crate::settings::Settings;
 use crate::terminal_view::set_font_size;
 use crate::theme::{self, Theme};
-use crate::workspace::{button, tooltip};
+use deskconn_ui::widgets::{button, tooltip};
 
 actions!(workspace, [OpenSettings]);
 
