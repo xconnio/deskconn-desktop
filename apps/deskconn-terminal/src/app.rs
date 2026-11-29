@@ -1,4 +1,4 @@
-//! The window: tabs in the title bar, each a terminal on a machine.
+//! The terminal app: tabs, each a terminal on a machine, for a window to show with its title bar.
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -6,15 +6,13 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use deskconn_ui::widgets::{button, live_tooltip, shortcut_label, tooltip};
-use deskconn_ui::window::{self, Corners, Side, WindowDrag, window_controls};
 use gpui::{
-    AnyElement, App, Bounds, Context, Entity, EntityId, FocusHandle, Focusable, MouseButton, MouseDownEvent, Pixels,
-    SharedString, Tiling, Window, actions, anchored, canvas, deferred, div, prelude::*, px,
+    AnyElement, App, Bounds, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable, MouseButton,
+    MouseDownEvent, Pixels, SharedString, Window, actions, anchored, canvas, deferred, div, prelude::*, px,
 };
 
 use crate::daemon::{self, Machine};
 use crate::palette::{MachinePalette, Picked};
-use crate::settings_view::{self, OpenSettings, SettingsView};
 use crate::terminal_view::{Closed, TerminalView};
 use crate::theme;
 
@@ -27,8 +25,7 @@ actions!(
         NextTab,
         PreviousTab,
         MoveTabLeft,
-        MoveTabRight,
-        Quit
+        MoveTabRight
     ]
 );
 
@@ -37,13 +34,15 @@ actions!(
 #[action(namespace = workspace, no_json)]
 pub struct ActivateTab(pub usize);
 
-const TITLEBAR_HEIGHT: Pixels = px(42.);
 /// A tab's width, while there's room for the tabs.
 const TAB_WIDTH: Pixels = px(240.);
 /// How long closing the window waits for the sessions to end.
 const QUIT_TIMEOUT: Duration = Duration::from_secs(3);
 
-pub struct Workspace {
+/// The last tab closed: the app shows the machines to open one on, unless its window goes.
+pub struct Emptied;
+
+pub struct TerminalApp {
     dir: PathBuf,
     machines: Vec<Machine>,
     tabs: Vec<Entity<TerminalView>>,
@@ -55,20 +54,21 @@ pub struct Workspace {
     menu_button: Rc<Cell<Bounds<Pixels>>>,
     /// The palette to pick a machine for a new tab by name, while it's open.
     palette: Option<Entity<MachinePalette>>,
-    /// The settings screen, while it's open.
-    settings: Option<Entity<SettingsView>>,
     /// Why the machines couldn't be listed.
     error: Option<String>,
     focus: FocusHandle,
     /// The tab whose close button the mouse is on: its own tooltip is hidden meanwhile.
     hovered_close: Rc<Cell<Option<EntityId>>>,
-    /// Moving the window by its title bar.
-    drag: WindowDrag,
     /// The sessions of the tabs closed, as they end.
     ending: Vec<tokio::task::JoinHandle<()>>,
 }
 
-impl Workspace {
+impl EventEmitter<Emptied> for TerminalApp {}
+
+impl TerminalApp {
+    /// The app's name, as a list of apps shows it.
+    pub const NAME: &str = "Terminal";
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut workspace = Self {
             dir: PathBuf::new(),
@@ -78,11 +78,9 @@ impl Workspace {
             menu: false,
             menu_button: Rc::default(),
             palette: None,
-            settings: None,
             error: None,
             focus: cx.focus_handle(),
             hovered_close: Rc::default(),
-            drag: WindowDrag::default(),
             ending: Vec::new(),
         };
         match daemon::config_dir() {
@@ -98,9 +96,6 @@ impl Workspace {
             None => workspace.focus.focus(window, cx),
         }
         cx.on_release(Self::end_sessions).detach();
-        // The desktop's buttons are drawn as it has them, even when they change.
-        cx.observe_button_layout_changed(window, |_, _, cx| cx.notify())
-            .detach();
         workspace
     }
 
@@ -128,9 +123,27 @@ impl Workspace {
         self.activate((self.active + 1).min(self.tabs.len() - 1), window, cx);
     }
 
+    /// Gives the keys to the tab open, or to the machines to open one on.
+    pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.activate(self.active, window, cx);
+    }
+
+    /// Whether there are tabs open.
+    pub fn has_tabs(&self) -> bool {
+        !self.tabs.is_empty()
+    }
+
+    /// Closes the menus and the palette, as something else takes the keys.
+    pub fn close_popups(&mut self, cx: &mut Context<Self>) {
+        self.menu = false;
+        self.palette = None;
+        if let Some(view) = self.tabs.get(self.active) {
+            view.update(cx, |view, cx| view.close_menu(cx));
+        }
+        cx.notify();
+    }
+
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        // The keys go to the tab, so the settings screen over it is done with.
-        self.close_settings(cx);
         self.active = index;
         match self.tabs.get(index) {
             Some(view) => view.read(cx).focus_handle(cx).focus(window, cx),
@@ -164,9 +177,11 @@ impl Workspace {
             return;
         };
         self.tabs.remove(index);
-        // The last tab closing ends the app, as in other terminals.
+        // The last tab closing ends the app alone, as in other terminals; in another app, the
+        // machines show.
         if self.tabs.is_empty() {
-            window.remove_window();
+            self.activate(0, window, cx);
+            cx.emit(Emptied);
             return;
         }
         let active = if index < self.active || self.active == self.tabs.len() {
@@ -193,7 +208,6 @@ impl Workspace {
 
     /// Opens the palette to pick the machine for a new tab, with the machines as they are now.
     fn new_tab_on(&mut self, _: &NewTabOn, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_settings(cx);
         self.load_machines();
         let palette = cx.new(|cx| MachinePalette::new(self.machines.clone(), cx));
         cx.subscribe_in(&palette, window, |this, _, picked: &Picked, window, cx| {
@@ -208,41 +222,6 @@ impl Workspace {
         self.menu = false;
         self.palette = Some(palette);
         cx.notify();
-    }
-
-    /// Opens the settings screen, or brings it back to the keys if it's open.
-    fn open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
-        let settings = match &self.settings {
-            Some(settings) => settings.clone(),
-            None => {
-                let settings = cx.new(|cx| SettingsView::new(window, cx));
-                cx.subscribe_in(
-                    &settings,
-                    window,
-                    |this, _, _: &settings_view::Dismissed, window, cx| {
-                        this.settings = None;
-                        this.activate(this.active, window, cx);
-                    },
-                )
-                .detach();
-                self.settings = Some(settings.clone());
-                settings
-            }
-        };
-        settings.read(cx).focus_handle(cx).focus(window, cx);
-        if let Some(view) = self.tabs.get(self.active) {
-            view.update(cx, |view, cx| view.close_menu(cx));
-        }
-        self.menu = false;
-        self.palette = None;
-        cx.notify();
-    }
-
-    /// Closes the settings screen, keeping the number being typed in it.
-    fn close_settings(&mut self, cx: &mut Context<Self>) {
-        if let Some(settings) = self.settings.take() {
-            settings.update(cx, |settings, cx| settings.commit(cx));
-        }
     }
 
     fn close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
@@ -292,13 +271,9 @@ impl Workspace {
         });
     }
 
-    fn render_titlebar(
-        &mut self,
-        tiling: Option<Tiling>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let mac = cfg!(target_os = "macos");
+    /// What the app puts in the title bar: its tabs, and the buttons to open more. It takes the
+    /// room it's given, and its empty room is the title bar's, to move the window by.
+    pub fn title_row(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let tabs = self.tabs.iter().enumerate().map(|(index, view)| {
             let label = tab_label(view.read(cx));
             self.render_tab(index, view, label, cx)
@@ -315,46 +290,13 @@ impl Workspace {
                 button.self_end().mb(px(4.))
             }
         };
-        let buttons = window::button_layout(cx);
-
-        let bar = div()
-            .id("titlebar")
+        div()
             .flex()
             .flex_row()
             .items_center()
-            .flex_none()
-            .h(TITLEBAR_HEIGHT)
-            .w_full()
-            .relative()
-            .bg(theme::titlebar())
-            .when_some(tiling, |bar, tiling| window::rounded(bar, tiling, Corners::TOP))
-            // The line between the titlebar and the terminal, drawn first so that the active tab
-            // goes over it, into the terminal.
-            .child(
-                div()
-                    .absolute()
-                    .bottom_0()
-                    .left_0()
-                    .w_full()
-                    .h(px(1.))
-                    .bg(theme::border()),
-            )
-            .when(mac, |bar| bar.pl(px(80.)));
-        // Tabs and buttons keep their clicks, so only the bar's empty room moves the window.
-        window::draggable(bar, &self.drag)
-            .when_some(buttons, |bar, buttons| {
-                bar.child(window_controls(&buttons.left, Side::Left, tiling, window))
-            })
-            .when(self.tabs.is_empty(), |bar| {
-                bar.child(
-                    div()
-                        .flex_none()
-                        .px_3()
-                        .text_sm()
-                        .text_color(theme::muted())
-                        .child("DeskConn Terminal"),
-                )
-            })
+            .flex_1()
+            .min_w_0()
+            .h_full()
             // Tabs shrink to make room, and are cut off past that, rather than run under the buttons.
             .child(
                 div()
@@ -399,9 +341,7 @@ impl Workspace {
                     this.move_tab(dragged.index, last, window, cx)
                 },
             )))
-            .when_some(buttons, |bar, buttons| {
-                bar.child(window_controls(&buttons.right, Side::Right, tiling, window))
-            })
+            .into_any_element()
     }
 
     /// A tab, known by its terminal rather than its place, so that what the mouse is on stays
@@ -574,11 +514,6 @@ impl Workspace {
         )
     }
 
-    /// Closes the window, ending its sessions, and so quits the app.
-    fn quit(&mut self, _: &Quit, window: &mut Window, _cx: &mut Context<Self>) {
-        window.remove_window();
-    }
-
     /// What the window shows without tabs: the machines to open one on, or why there are none.
     fn render_machines(&self, cx: &mut Context<Self>) -> AnyElement {
         let page = div()
@@ -623,40 +558,35 @@ impl Workspace {
     }
 }
 
-impl Render for Workspace {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tiling = window::tiling(window);
-
+impl Render for TerminalApp {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = match self.tabs.get(self.active) {
             Some(view) => div().flex_1().min_h_0().child(view.clone()).into_any_element(),
             None => self.render_machines(cx),
         };
-        let content = div()
-            .id("workspace")
-            .key_context("Workspace")
+        div()
+            .id("terminal-app")
+            .key_context("TerminalApp")
             .on_action(cx.listener(Self::new_tab))
             .on_action(cx.listener(Self::new_tab_on))
-            .on_action(cx.listener(Self::quit))
             .on_action(cx.listener(Self::close_tab))
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::previous_tab))
             .on_action(cx.listener(Self::activate_tab))
             .on_action(cx.listener(Self::move_tab_left))
             .on_action(cx.listener(Self::move_tab_right))
-            .on_action(cx.listener(Self::open_settings))
+            // No background of its own: the window's is rounded at its corners, and this would
+            // square them.
             .flex()
             .flex_col()
             .size_full()
-            .bg(theme::background())
-            .font_family(".SystemUIFont")
             .relative()
-            .child(self.render_titlebar(tiling, window, cx))
             .child(body)
             .when_some(self.palette.clone(), |content, palette| {
                 content.child(
                     div()
                         .absolute()
-                        .top(TITLEBAR_HEIGHT + px(12.))
+                        .top(px(12.))
                         .left_0()
                         .right_0()
                         .flex()
@@ -665,20 +595,6 @@ impl Render for Workspace {
                         .child(palette),
                 )
             })
-            .when_some(self.settings.clone(), |content, settings| {
-                content.child(
-                    div()
-                        .absolute()
-                        .top(TITLEBAR_HEIGHT + px(48.))
-                        .left_0()
-                        .right_0()
-                        .flex()
-                        .justify_center()
-                        .px_4()
-                        .child(settings),
-                )
-            });
-        window::frame(content, window)
     }
 }
 

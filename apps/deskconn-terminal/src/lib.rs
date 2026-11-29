@@ -1,5 +1,9 @@
 //! DeskConn Terminal: terminals on your DeskConn machines, through the local deskconn daemon.
+//!
+//! `TerminalApp` is the app, for a window to show: `run` shows it alone, in a window of its own,
+//! and other apps can show it among theirs, once they've called `init`.
 
+mod app;
 mod daemon;
 mod keys;
 mod links;
@@ -10,9 +14,9 @@ mod selection;
 mod session;
 mod settings;
 mod settings_view;
+mod standalone;
 mod terminal_view;
 mod theme;
-mod workspace;
 
 use std::sync::LazyLock;
 
@@ -21,11 +25,13 @@ use gpui::{
     size,
 };
 
-use crate::settings_view::OpenSettings;
+pub use crate::app::{Emptied, TerminalApp};
+pub use crate::settings_view::{Dismissed, OpenSettings, SettingsView};
+
+use crate::app::{ActivateTab, CloseTab, MoveTabLeft, MoveTabRight, NewTab, NewTabOn, NextTab, PreviousTab};
+use crate::standalone::Standalone;
 use crate::terminal_view::{Clear, Copy, DecreaseFontSize, IncreaseFontSize, Paste, Reset, ResetFontSize, SelectAll};
-use crate::workspace::{
-    ActivateTab, CloseTab, MoveTabLeft, MoveTabRight, NewTab, NewTabOn, NextTab, PreviousTab, Quit, Workspace,
-};
+use deskconn_ui::Quit;
 
 /// The window's app ID, by which a desktop knows the app, and finds its icon.
 const APP_ID: &str = "io.xconn.deskconn.terminal";
@@ -61,13 +67,7 @@ pub fn run() {
     gpui_platform::application()
         .with_assets(deskconn_ui::Assets)
         .run(|cx: &mut App| {
-            cx.text_system()
-                .add_fonts(terminal_view::fonts())
-                .expect("load the terminal's font");
-            let settings = settings::Settings::load();
-            theme::set(settings.theme);
-            cx.set_global(settings);
-            bind_keys(cx);
+            init(cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
@@ -88,24 +88,39 @@ pub fn run() {
                 window_min_size: Some(size(px(360.), px(200.))),
                 ..Default::default()
             };
-            cx.open_window(options, |window, cx| cx.new(|cx| Workspace::new(window, cx)))
+            cx.open_window(options, |window, cx| cx.new(|cx| Standalone::new(window, cx)))
                 .expect("open the window");
             cx.activate(true);
         });
 }
 
+/// Readies the app to be shown: its font, its settings and its keys. The app's assets need
+/// `deskconn_ui::Assets`.
+pub fn init(cx: &mut App) {
+    cx.text_system()
+        .add_fonts(terminal_view::fonts())
+        .expect("load the terminal's font");
+    let settings = settings::Settings::load();
+    theme::set(settings.theme);
+    cx.set_global(settings);
+    bind_keys(cx);
+}
+
+/// The app's keys work while it has them: in a terminal, its machines or its palette. Settings
+/// and quitting are the window's, whatever has the keys in it.
 fn bind_keys(cx: &mut App) {
+    let app = Some("TerminalApp");
     if cfg!(target_os = "macos") {
         cx.bind_keys([
-            KeyBinding::new("cmd-t", NewTab, None),
-            KeyBinding::new("cmd-shift-k", NewTabOn, None),
+            KeyBinding::new("cmd-t", NewTab, app),
+            KeyBinding::new("cmd-shift-k", NewTabOn, app),
             KeyBinding::new("cmd-q", Quit, None),
             KeyBinding::new("cmd-,", OpenSettings, None),
-            KeyBinding::new("cmd-w", CloseTab, None),
-            KeyBinding::new("cmd-shift-]", NextTab, None),
-            KeyBinding::new("cmd-shift-[", PreviousTab, None),
-            KeyBinding::new("cmd-shift-left", MoveTabLeft, None),
-            KeyBinding::new("cmd-shift-right", MoveTabRight, None),
+            KeyBinding::new("cmd-w", CloseTab, app),
+            KeyBinding::new("cmd-shift-]", NextTab, app),
+            KeyBinding::new("cmd-shift-[", PreviousTab, app),
+            KeyBinding::new("cmd-shift-left", MoveTabLeft, app),
+            KeyBinding::new("cmd-shift-right", MoveTabRight, app),
             KeyBinding::new("cmd-c", Copy, Some("Terminal")),
             KeyBinding::new("cmd-k", Clear, Some("Terminal")),
             KeyBinding::new("cmd-alt-k", Reset, Some("Terminal")),
@@ -118,18 +133,18 @@ fn bind_keys(cx: &mut App) {
         ]);
     } else {
         cx.bind_keys([
-            KeyBinding::new("ctrl-shift-t", NewTab, None),
-            KeyBinding::new("ctrl-shift-k", NewTabOn, None),
+            KeyBinding::new("ctrl-shift-t", NewTab, app),
+            KeyBinding::new("ctrl-shift-k", NewTabOn, app),
             // Only once the last tab is closed, as programs in a terminal may take Ctrl+Q.
             KeyBinding::new("ctrl-q", Quit, Some("Home")),
-            KeyBinding::new("ctrl-shift-w", CloseTab, None),
+            KeyBinding::new("ctrl-shift-w", CloseTab, app),
             KeyBinding::new("ctrl-,", OpenSettings, None),
-            KeyBinding::new("ctrl-pagedown", NextTab, None),
-            KeyBinding::new("ctrl-pageup", PreviousTab, None),
-            KeyBinding::new("ctrl-tab", NextTab, None),
-            KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
-            KeyBinding::new("ctrl-shift-left", MoveTabLeft, None),
-            KeyBinding::new("ctrl-shift-right", MoveTabRight, None),
+            KeyBinding::new("ctrl-pagedown", NextTab, app),
+            KeyBinding::new("ctrl-pageup", PreviousTab, app),
+            KeyBinding::new("ctrl-tab", NextTab, app),
+            KeyBinding::new("ctrl-shift-tab", PreviousTab, app),
+            KeyBinding::new("ctrl-shift-left", MoveTabLeft, app),
+            KeyBinding::new("ctrl-shift-right", MoveTabRight, app),
             // The later bindings of an action are the ones menus show.
             KeyBinding::new("ctrl-insert", Copy, Some("Terminal")),
             KeyBinding::new("shift-insert", Paste, Some("Terminal")),
@@ -153,6 +168,6 @@ fn bind_keys(cx: &mut App) {
         ("alt", 10)
     };
     cx.bind_keys(
-        (0..tabs).map(|index| KeyBinding::new(&format!("{modifier}-{}", (index + 1) % 10), ActivateTab(index), None)),
+        (0..tabs).map(|index| KeyBinding::new(&format!("{modifier}-{}", (index + 1) % 10), ActivateTab(index), app)),
     );
 }

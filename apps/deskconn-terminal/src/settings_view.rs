@@ -14,7 +14,11 @@ use deskconn_ui::widgets::{button, tooltip};
 actions!(workspace, [OpenSettings]);
 
 /// The settings screen was closed.
-pub struct Dismissed;
+pub struct Dismissed {
+    /// Whether the app under it is to have the keys back: not when something else took them,
+    /// which closes the screen too.
+    pub refocus: bool,
+}
 
 pub struct SettingsView {
     focus: FocusHandle,
@@ -42,8 +46,15 @@ impl SettingsView {
         })
         .detach();
         cx.on_blur(&field, window, |view, _, cx| view.commit(cx)).detach();
+        let focus = cx.focus_handle();
+        // Whatever takes the keys from it, as a tab clicked or a palette opened, is done with it.
+        cx.on_focus_out(&focus, window, |view, _, _, cx| {
+            view.commit(cx);
+            cx.emit(Dismissed { refocus: false });
+        })
+        .detach();
         Self {
-            focus: cx.focus_handle(),
+            focus,
             field,
             draft: Settings::get(cx).scrollback_lines.to_string(),
             selected: false,
@@ -63,7 +74,7 @@ impl SettingsView {
 
     fn dismiss(&mut self, cx: &mut Context<Self>) {
         self.commit(cx);
-        cx.emit(Dismissed);
+        cx.emit(Dismissed { refocus: true });
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -77,7 +88,7 @@ impl SettingsView {
             "escape" => {
                 // What's typed and not taken goes, rather than be taken on the way out.
                 self.draft = Settings::get(cx).scrollback_lines.to_string();
-                cx.emit(Dismissed);
+                cx.emit(Dismissed { refocus: true });
             }
             "enter" if editing => {
                 self.commit(cx);

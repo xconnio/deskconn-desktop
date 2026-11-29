@@ -1,0 +1,123 @@
+//! The terminal app alone, in a window of its own: its tabs in the title bar, with the window's
+//! buttons, and the settings over it.
+
+use deskconn_ui::Quit;
+use deskconn_ui::window::{self, Corners, Side, TITLE_BAR_HEIGHT, WindowDrag, window_controls};
+use gpui::{Context, Entity, Focusable, Window, div, prelude::*, px};
+
+use crate::app::{Emptied, TerminalApp};
+use crate::settings_view::{self, OpenSettings, SettingsView};
+use crate::theme;
+
+pub struct Standalone {
+    app: Entity<TerminalApp>,
+    /// The settings screen, while it's open.
+    settings: Option<Entity<SettingsView>>,
+    drag: WindowDrag,
+}
+
+impl Standalone {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let app = cx.new(|cx| TerminalApp::new(window, cx));
+        // The tabs are drawn here, in the title bar.
+        cx.observe(&app, |_, _, cx| cx.notify()).detach();
+        // The last tab closing ends the app, as in other terminals.
+        cx.subscribe_in(&app, window, |_, _, _: &Emptied, window, _| window.remove_window())
+            .detach();
+        // The desktop's buttons are drawn as it has them, even when they change.
+        cx.observe_button_layout_changed(window, |_, _, cx| cx.notify())
+            .detach();
+        Self {
+            app,
+            settings: None,
+            drag: WindowDrag::default(),
+        }
+    }
+
+    /// Opens the settings screen, or brings it back to the keys if it's open.
+    fn open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = match &self.settings {
+            Some(settings) => settings.clone(),
+            None => {
+                let settings = cx.new(|cx| SettingsView::new(window, cx));
+                cx.subscribe_in(
+                    &settings,
+                    window,
+                    |this, _, dismissed: &settings_view::Dismissed, window, cx| {
+                        this.settings = None;
+                        if dismissed.refocus {
+                            this.app.update(cx, |app, cx| app.focus(window, cx));
+                        }
+                        cx.notify();
+                    },
+                )
+                .detach();
+                self.settings = Some(settings.clone());
+                settings
+            }
+        };
+        self.app.update(cx, |app, cx| app.close_popups(cx));
+        settings.read(cx).focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    /// Closes the window, ending its sessions, and so quits the app.
+    fn quit(&mut self, _: &Quit, window: &mut Window, _cx: &mut Context<Self>) {
+        window.remove_window();
+    }
+}
+
+impl Render for Standalone {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tiling = window::tiling(window);
+        let buttons = window::button_layout(cx);
+        let has_tabs = self.app.read(cx).has_tabs();
+        let row = self.app.update(cx, |app, cx| app.title_row(window, cx));
+        let title_bar = window::title_bar("titlebar", &self.drag, tiling, Corners::TOP)
+            // Room for the traffic lights.
+            .when(cfg!(target_os = "macos"), |bar| bar.pl(px(80.)))
+            .when_some(buttons, |bar, buttons| {
+                bar.child(window_controls(&buttons.left, Side::Left, tiling, window))
+            })
+            .when(!has_tabs, |bar| {
+                bar.child(
+                    div()
+                        .flex_none()
+                        .px_3()
+                        .text_sm()
+                        .text_color(theme::muted())
+                        .child("DeskConn Terminal"),
+                )
+            })
+            .child(row)
+            .when_some(buttons, |bar, buttons| {
+                bar.child(window_controls(&buttons.right, Side::Right, tiling, window))
+            });
+        let content = div()
+            .id("standalone")
+            .on_action(cx.listener(Self::open_settings))
+            .on_action(cx.listener(Self::quit))
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(theme::background())
+            .font_family(".SystemUIFont")
+            .relative()
+            .child(title_bar)
+            .child(div().flex_1().min_h_0().child(self.app.clone()))
+            .when_some(self.settings.clone(), |content, settings| {
+                content.child(
+                    div()
+                        .absolute()
+                        .top(TITLE_BAR_HEIGHT + px(48.))
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .px_4()
+                        .child(settings),
+                )
+            });
+        window::frame(content, window)
+    }
+}

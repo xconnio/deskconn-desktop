@@ -7,6 +7,14 @@ pub mod theme;
 pub mod widgets;
 pub mod window;
 
+gpui::actions!(
+    app,
+    [
+        /// Closes the window, and so quits the app.
+        Quit
+    ]
+);
+
 /// The icons the apps' buttons show, built in: `icons/<name>.svg`.
 pub struct Assets;
 

@@ -24,6 +24,36 @@ const RESIZE_CORNER: Pixels = px(8.);
 /// The rounding of such a window's corners.
 pub const ROUNDING: Pixels = px(10.);
 
+/// A title bar's height. Tabs in it stand on its bottom.
+pub const TITLE_BAR_HEIGHT: Pixels = px(42.);
+
+/// A title bar, or the part of one beside a sidebar: a row with a line along its bottom, which
+/// moves the window by its empty room. Its corners that are the window's are rounded with it.
+pub fn title_bar(id: &'static str, drag: &WindowDrag, tiling: Option<Tiling>, corners: Corners) -> Stateful<gpui::Div> {
+    let bar = div()
+        .id(id)
+        .flex()
+        .flex_row()
+        .items_center()
+        .flex_none()
+        .h(TITLE_BAR_HEIGHT)
+        .w_full()
+        .relative()
+        .bg(theme::titlebar())
+        .when_some(tiling, |bar, tiling| rounded(bar, tiling, corners))
+        // The line under it, drawn first so that an active tab goes over it, into what's below.
+        .child(
+            div()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .w_full()
+                .h(px(1.))
+                .bg(theme::border()),
+        );
+    draggable(bar, drag)
+}
+
 /// How the window is tiled, if it draws its own decorations; none if the desktop draws them.
 pub fn tiling(window: &Window) -> Option<Tiling> {
     match window.window_decorations() {
