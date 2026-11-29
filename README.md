@@ -44,7 +44,8 @@ make snap-desktop   # DeskConn Desktop's snap
   `ZIG` if it isn't on your `PATH`). macOS uses Ghostty's prebuilt library. Either way, it's
   linked statically, so the apps need nothing else to run.
 
-- For the snaps, `snapcraft` and `rsync`.
+- For the snaps, `snapcraft` and `objdump` (binutils), on Ubuntu 26.04 or older: the apps are built for their snaps as they
+  are for running, and the snaps' base, core26, is Ubuntu 26.04.
 
 ## Notes
 

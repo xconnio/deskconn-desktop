@@ -1,7 +1,8 @@
 # DeskConn Desktop's snap, built with `make snap-desktop`: the Makefile says how.
 name: deskconn-desktop
 base: core26
-adopt-info: deskconn-desktop
+# Its version is make's, written in the copy snapcraft builds from: the Makefile says how.
+version: set-by-make
 summary: Your DeskConn machines, in one window
 description: |
   DeskConn Desktop has the DeskConn apps in one window, picked from a
@@ -15,7 +16,7 @@ description: |
 
     sudo snap connect deskconn-desktop:deskconn
 license: MIT
-icon: apps/deskconn-desktop/assets/icon.png
+icon: icon.png
 grade: stable
 confinement: strict
 compression: lzo
@@ -38,59 +39,19 @@ apps:
       - network
 
 parts:
+  # The app, built before snapcraft runs, with `make`: snapcraft packs it, and the libraries
+  # it needs that the base and the GNOME extension don't have, as it is.
   deskconn-desktop:
-    plugin: rust
-    source: .
-    # craftctl default runs the plugin's build apart from override-build, so what that exports
-    # doesn't reach cargo: ZIG is set here.
-    after:
-      - zig
-    build-environment:
-      - ZIG: $CRAFT_STAGE/zig/zig
-    # The app, in the workspace at the root.
-    rust-path:
-      - apps/deskconn-desktop
-    build-packages:
-      - clang
-      - cmake
-      - curl
-      - git
-      - pkg-config
-      - xz-utils
-      - libfontconfig-dev
-      - libfreetype-dev
-      - libvulkan-dev
-      - libwayland-dev
-      - libx11-xcb-dev
-      - libxcb1-dev
-      - libxkbcommon-dev
-      - libxkbcommon-x11-dev
-      - libzstd-dev
+    plugin: dump
+    source: app
     stage-packages:
-      - libvulkan1
+      # Linked to.
+      - libxcb1
+      - libxkbcommon0
       - libxkbcommon-x11-0
-    override-build: |
-      set -eu
-      version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' apps/deskconn-desktop/Cargo.toml | head -n 1)
-      revision=$(git -C "$CRAFT_PROJECT_DIR" -c safe.directory="$CRAFT_PROJECT_DIR" rev-parse HEAD)
-      if [ -z "$(git -C "$CRAFT_PROJECT_DIR" -c safe.directory="$CRAFT_PROJECT_DIR" \
-        tag --points-at "$revision" --list "deskconn-desktop-v$version")" ]; then
-        version="$version+$(printf '%.7s' "$revision")"
-      fi
-      craftctl set version="$version"
-      craftctl default
-
-  # Zig, to build libghostty-vt from source with, as it's built on Linux. It's staged for the app's
-  # build, not shipped in the snap.
-  zig:
-    plugin: nil
-    build-packages:
-      - curl
-      - xz-utils
-    override-build: |
-      set -eu
-      mkdir -p "$CRAFT_PART_INSTALL/zig"
-      curl -fsSL "https://ziglang.org/download/0.17.1/zig-$(uname -m)-linux-0.17.1.tar.xz" |
-        tar -xJ --strip-components=1 -C "$CRAFT_PART_INSTALL/zig"
-    prime:
-      - -zig
+      # Loaded as it runs, for Wayland and the GPU. The GPU's drivers are the GNOME
+      # extension's.
+      - libwayland-client0
+      - libwayland-egl1
+      - libegl1
+      - libvulkan1

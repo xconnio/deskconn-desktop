@@ -73,8 +73,9 @@ are kept in `settings.json`, in `~/.config/deskconn-terminal` on Linux and
 The terminal font, [JetBrains Mono](https://www.jetbrains.com/lp/mono/), is bundled from
 `assets/fonts` under the SIL Open Font License (`assets/fonts/OFL.txt`).
 
-Its snap is built with `make snap-terminal`, from [`snap/`](snap) here, in a copy of the
-repository in `snap-build/deskconn-terminal`: the [Makefile](../../Makefile) says why. The snap
+Its snap is made with `make snap-terminal`, from [`snap/`](snap) here: the app is built as it is
+for running, and snapcraft packs that build, in `snap-build/deskconn-terminal`. The
+[Makefile](../../Makefile) says why. The snap
 needs access to the `desk` CLI's configuration and daemon in `~/.deskconn`, which it's given with
 `sudo snap connect deskconn-terminal:deskconn`.
 

@@ -15,8 +15,9 @@ registers itself with the desktop as DeskConn Terminal does, under its own app I
 
 ## Snap
 
-Its snap is built with `make snap-desktop`, from [`snap/`](snap) here, in a copy of the repository
-in `snap-build/deskconn-desktop`: the [Makefile](../../Makefile) says why.
+Its snap is made with `make snap-desktop`, from [`snap/`](snap) here: the app is built as it is for
+running, and snapcraft packs that build, in `snap-build/deskconn-desktop`. The
+[Makefile](../../Makefile) says why.
 
 Like DeskConn Terminal's, the snap needs access to the `desk` CLI's configuration and daemon in
 `~/.deskconn`, given with `sudo snap connect deskconn-desktop:deskconn`. Its settings are its own,
