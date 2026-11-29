@@ -154,6 +154,20 @@ pub struct WindowDrag(Rc<Cell<bool>>);
 /// a double click, and open the window menu on a right click. What's on it that has clicks of
 /// its own stops them reaching it.
 pub fn draggable(element: Stateful<gpui::Div>, drag: &WindowDrag) -> Stateful<gpui::Div> {
+    movable(element, drag).on_click(|event, window, _| {
+        if event.click_count() == 2 {
+            if cfg!(target_os = "macos") {
+                window.titlebar_double_click();
+            } else if cfg!(target_os = "linux") || cfg!(target_os = "freebsd") {
+                window.zoom_window();
+            }
+        }
+    })
+}
+
+/// Makes an element move the window, as a title bar does, but without a double click
+/// maximizing it: for what's beside the title bar, as a sidebar.
+pub fn movable(element: Stateful<gpui::Div>, drag: &WindowDrag) -> Stateful<gpui::Div> {
     let (down, up, out, moved) = (drag.0.clone(), drag.0.clone(), drag.0.clone(), drag.0.clone());
     element
         .window_control_area(WindowControlArea::Drag)
@@ -164,15 +178,6 @@ pub fn draggable(element: Stateful<gpui::Div>, drag: &WindowDrag) -> Stateful<gp
         .on_mouse_move(move |_, window, _| {
             if moved.take() {
                 window.start_window_move();
-            }
-        })
-        .on_click(|event, window, _| {
-            if event.click_count() == 2 {
-                if cfg!(target_os = "macos") {
-                    window.titlebar_double_click();
-                } else if cfg!(target_os = "linux") || cfg!(target_os = "freebsd") {
-                    window.zoom_window();
-                }
             }
         })
         .on_mouse_down(MouseButton::Right, |event, window, _| {

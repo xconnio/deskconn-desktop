@@ -11,6 +11,7 @@ repository = "https://github.com/xconnio/deskconn-desktop"
 # The versions every crate here builds with: all of them on the same GPUI.
 [workspace.dependencies]
 anyhow = "1"
+deskconn-terminal = { path = "apps/deskconn-terminal" }
 deskconn-ui = { path = "crates/deskconn-ui" }
 base64 = "0.22"
 dirs = "6"

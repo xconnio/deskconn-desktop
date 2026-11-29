@@ -1,0 +1,15 @@
+[package]
+name = "deskconn-desktop"
+version = "0.1.0"
+description = "The DeskConn apps in one window, picked from a sidebar"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+deskconn-terminal.workspace = true
+deskconn-ui.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true

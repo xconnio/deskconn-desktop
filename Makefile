@@ -1,6 +1,9 @@
 run:
 	cargo run -p deskconn-terminal
 
+desktop:
+	cargo run -p deskconn-desktop
+
 test:
 	cargo test --workspace
 
@@ -22,4 +25,4 @@ snap:
 clean:
 	cargo clean
 
-.PHONY: run test test-daemon check release snap clean
+.PHONY: run desktop test test-daemon check release snap clean

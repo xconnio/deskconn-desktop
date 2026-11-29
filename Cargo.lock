@@ -1420,6 +1420,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "deskconn-desktop"
+version = "0.1.0"
+dependencies = [
+ "deskconn-terminal",
+ "deskconn-ui",
+ "gpui",
+ "gpui_platform",
+]
+
+[[package]]
 name = "deskconn-terminal"
 version = "0.3.0"
 dependencies = [

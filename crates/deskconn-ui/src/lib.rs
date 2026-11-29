@@ -25,6 +25,8 @@ impl gpui::AssetSource for Assets {
             "icons/minus.svg" => include_bytes!("../assets/icons/minus.svg"),
             "icons/chevron-down.svg" => include_bytes!("../assets/icons/chevron-down.svg"),
             "icons/close.svg" => include_bytes!("../assets/icons/close.svg"),
+            "icons/terminal.svg" => include_bytes!("../assets/icons/terminal.svg"),
+            "icons/settings.svg" => include_bytes!("../assets/icons/settings.svg"),
             _ => return Ok(None),
         };
         Ok(Some(icon.into()))

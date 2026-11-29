@@ -5,6 +5,7 @@ connect through the local deskconn daemon (`desk serve`), as the `desk` CLI does
 
 | App | |
 |---|---|
+| [DeskConn Desktop](apps/deskconn-desktop) | The apps below in one window, picked from a sidebar |
 | [DeskConn Terminal](apps/deskconn-terminal) | Terminals on your machines, in tabs |
 
 ## Layout
@@ -13,12 +14,15 @@ The repository is one Cargo workspace, so every app builds with the same depende
 among them.
 
 - `apps/`: the apps. Each is a library, the app's views, and an executable that runs it in a
-  window of its own.
+  window of its own. DeskConn Desktop shows them all in one.
+- `crates/deskconn-ui`: what the apps' windows share: their frame and title bar, the window's
+  buttons, widgets, the theme, and registering with a Linux desktop.
 
 ## Building
 
 ```sh
 make run      # build and run DeskConn Terminal
+make desktop  # build and run DeskConn Desktop
 make test     # unit tests
 make check    # formatting and lints
 make release  # optimized builds in target/release/
