@@ -1,7 +1,9 @@
 [Desktop Entry]
 Type=Application
 Name=DeskConn Terminal
+GenericName=Terminal
 Comment=Terminals on your machines
+Keywords=deskconn;shell;ssh;remote;prompt;command;
 Exec=deskconn-terminal
 Icon=${SNAP}/meta/gui/icon.png
 StartupWMClass=io.xconn.deskconn.terminal

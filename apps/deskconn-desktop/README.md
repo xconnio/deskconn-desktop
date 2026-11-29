@@ -11,7 +11,8 @@ terminal's settings are those of DeskConn Terminal, in the same `settings.json`.
 
 It's built from the root of the repository: see its [README](../../README.md). On Linux, it
 registers itself with the desktop as DeskConn Terminal does, under its own app ID,
-`io.xconn.deskconn.desktop`.
+`io.xconn.deskconn.desktop`. The desktop shows it as DeskConn, its window's title too, as it's the
+DeskConn apps' home.
 
 ## Snap
 

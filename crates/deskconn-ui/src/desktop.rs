@@ -11,8 +11,13 @@ use anyhow::{Context, Result};
 pub struct Entry {
     /// The app ID its windows have, which the entry and the icon are named after.
     pub app_id: &'static str,
+    /// The name the desktop shows it by.
     pub name: &'static str,
+    /// What kind of app it is, as "Terminal", for a search to find it by; empty for none.
+    pub generic_name: &'static str,
     pub comment: &'static str,
+    /// More words for a search to find it by, each followed by a semicolon; empty for none.
+    pub keywords: &'static str,
     /// Its icon, a 512px PNG.
     pub icon: &'static [u8],
     /// Its categories, each followed by a semicolon.
@@ -24,13 +29,7 @@ pub struct Entry {
 /// has GNOME Shell load the app again, and lose track of the windows open, when another copy of
 /// the app is started.
 pub fn register(app: &Entry) -> Result<()> {
-    let Entry {
-        app_id,
-        name,
-        comment,
-        icon,
-        categories,
-    } = app;
+    let Entry { app_id, icon, .. } = app;
     // A snap comes with its own.
     if std::env::var_os("SNAP").is_some() {
         return Ok(());
@@ -52,21 +51,46 @@ pub fn register(app: &Entry) -> Result<()> {
             exe
         }
     };
-    let entry = format!(
+    write_if_changed(&path, entry_text(app, &exe).as_bytes())?;
+    write_if_changed(
+        &data.join("icons/hicolor/512x512/apps").join(format!("{app_id}.png")),
+        icon,
+    )
+}
+
+/// The desktop entry for the app, started by exe.
+fn entry_text(app: &Entry, exe: &Path) -> String {
+    let Entry {
+        app_id,
+        name,
+        generic_name,
+        comment,
+        keywords,
+        categories,
+        ..
+    } = app;
+    // A key that's empty is left out.
+    let optional = |key: &str, value: &str| {
+        if value.is_empty() {
+            String::new()
+        } else {
+            format!("{key}={value}\n")
+        }
+    };
+    format!(
         "[Desktop Entry]\n\
          Type=Application\n\
          Name={name}\n\
+         {}\
          Comment={comment}\n\
+         {}\
          Exec={}\n\
          Icon={app_id}\n\
          StartupWMClass={app_id}\n\
          Categories={categories}\n",
+        optional("GenericName", generic_name),
+        optional("Keywords", keywords),
         exec_quote(&exe.to_string_lossy())
-    );
-    write_if_changed(&path, entry.as_bytes())?;
-    write_if_changed(
-        &data.join("icons/hicolor/512x512/apps").join(format!("{app_id}.png")),
-        icon,
     )
 }
 
@@ -169,5 +193,35 @@ mod tests {
             assert_eq!(registered_exe(&entry), Some(PathBuf::from(path)));
         }
         assert_eq!(registered_exe("[Desktop Entry]\nExec=deskconn-terminal\n"), None);
+    }
+
+    #[test]
+    fn the_entry_leaves_out_empty_keys() {
+        let app = Entry {
+            app_id: "io.example.app",
+            name: "App",
+            generic_name: "",
+            comment: "An app",
+            keywords: "",
+            icon: &[],
+            categories: "Utility;",
+        };
+        let exe = Path::new("/home/me/app");
+        assert_eq!(
+            entry_text(&app, exe),
+            "[Desktop Entry]\nType=Application\nName=App\nComment=An app\nExec=\"/home/me/app\"\n\
+             Icon=io.example.app\nStartupWMClass=io.example.app\nCategories=Utility;\n"
+        );
+        let app = Entry {
+            generic_name: "Thing",
+            keywords: "a;b;",
+            ..app
+        };
+        assert_eq!(
+            entry_text(&app, exe),
+            "[Desktop Entry]\nType=Application\nName=App\nGenericName=Thing\nComment=An app\n\
+             Keywords=a;b;\nExec=\"/home/me/app\"\nIcon=io.example.app\n\
+             StartupWMClass=io.example.app\nCategories=Utility;\n"
+        );
     }
 }

@@ -70,6 +70,10 @@ are kept in `settings.json`, in `~/.config/deskconn-terminal` on Linux and
 
 ## Notes
 
+The icon, `assets/icon.svg` (and `icon.png`, the same at 512px), is the terminal glyph of
+[Bootstrap Icons](https://icons.getbootstrap.com/), as DeskConn's web app shows its terminal,
+under the MIT License (`assets/bootstrap-icons-LICENSE`).
+
 The terminal font, [JetBrains Mono](https://www.jetbrains.com/lp/mono/), is bundled from
 `assets/fonts` under the SIL Open Font License (`assets/fonts/OFL.txt`).
 

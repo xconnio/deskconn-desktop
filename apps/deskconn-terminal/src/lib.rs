@@ -40,8 +40,11 @@ const APP_ID: &str = "io.xconn.deskconn.terminal";
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 const DESKTOP_ENTRY: deskconn_ui::desktop::Entry = deskconn_ui::desktop::Entry {
     app_id: APP_ID,
+    // Not Terminal alone: that's the system's own terminal's name, on Ubuntu as on GNOME.
     name: "DeskConn Terminal",
+    generic_name: "Terminal",
     comment: "Terminals on your machines",
+    keywords: "deskconn;shell;ssh;remote;prompt;command;",
     icon: include_bytes!("../assets/icon.png"),
     categories: "System;TerminalEmulator;",
 };

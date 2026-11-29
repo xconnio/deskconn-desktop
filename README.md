@@ -5,7 +5,7 @@ connect through the local deskconn daemon (`desk serve`), as the `desk` CLI does
 
 | App | |
 |---|---|
-| [DeskConn Desktop](apps/deskconn-desktop) | The apps below in one window, picked from a sidebar |
+| [DeskConn Desktop](apps/deskconn-desktop) | The apps below in one window, picked from a sidebar; it shows as DeskConn |
 | [DeskConn Terminal](apps/deskconn-terminal) | Terminals on your machines, in tabs |
 
 ## Layout

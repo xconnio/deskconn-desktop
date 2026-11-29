@@ -13,10 +13,13 @@ const APP_ID: &str = "io.xconn.deskconn.desktop";
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 const DESKTOP_ENTRY: deskconn_ui::desktop::Entry = deskconn_ui::desktop::Entry {
     app_id: APP_ID,
-    name: "DeskConn Desktop",
+    // It's the DeskConn apps' home, so it goes by DeskConn alone.
+    name: "DeskConn",
+    generic_name: "",
     comment: "Your DeskConn machines, in one window",
+    keywords: "deskconn;remote;terminal;ssh;",
     icon: include_bytes!("../assets/icon.png"),
-    categories: "System;Utility;",
+    categories: "Network;RemoteAccess;",
 };
 
 fn main() {
@@ -39,7 +42,7 @@ fn main() {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("DeskConn Desktop".into()),
+                    title: Some("DeskConn".into()),
                     appears_transparent: true,
                     traffic_light_position: Some(point(px(12.), px(14.))),
                 }),

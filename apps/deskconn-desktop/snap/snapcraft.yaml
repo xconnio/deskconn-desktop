@@ -1,15 +1,17 @@
 # DeskConn Desktop's snap, built with `make snap-desktop`: the Makefile says how.
 name: deskconn-desktop
+# The name the store and the desktop show it by.
+title: DeskConn
 base: core26
 # Its version is make's, written in the copy snapcraft builds from: the Makefile says how.
 version: set-by-make
 summary: Your DeskConn machines, in one window
 description: |
-  DeskConn Desktop has the DeskConn apps in one window, picked from a
-  sidebar. For now it has one, Terminal: terminals on your DeskConn
-  machines through the local deskconn daemon (desk serve), with tabs in
-  the title bar. Each tab is a persistent session on its machine: a lost
-  connection is restored without losing the shell.
+  DeskConn has the DeskConn apps in one window, picked from a sidebar.
+  For now it has one, Terminal: terminals on your DeskConn machines
+  through the local deskconn daemon (desk serve), with tabs in the title
+  bar. Each tab is a persistent session on its machine: a lost connection
+  is restored without losing the shell.
 
   It needs the desk CLI, signed in, with its daemon running. Let the snap
   reach the CLI's configuration and daemon with:

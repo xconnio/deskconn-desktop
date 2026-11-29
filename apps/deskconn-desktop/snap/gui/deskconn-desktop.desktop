@@ -1,8 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=DeskConn Desktop
+Name=DeskConn
 Comment=Your DeskConn machines, in one window
+Keywords=deskconn;remote;terminal;ssh;
 Exec=deskconn-desktop
 Icon=${SNAP}/meta/gui/icon.png
 StartupWMClass=io.xconn.deskconn.desktop
-Categories=System;Utility;
+Categories=Network;RemoteAccess;
