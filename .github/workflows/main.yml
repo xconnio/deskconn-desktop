@@ -58,19 +58,27 @@ jobs:
         run: cargo test --locked --release --workspace
 
       - name: Build
-        run: |
-          cargo build --locked --release
-          mkdir dist
-          for app in deskconn-terminal deskconn-desktop; do
-            cp "target/release/$app" "dist/$app-linux-x86_64"
-          done
+        run: cargo build --locked --release
 
-      # For the release, and for the snaps job to pack rather than build them again.
+      # Each app in a .tar.gz, with a README and the license.
+      - name: Package
+        run: packaging/package.sh linux
+
       - uses: actions/upload-artifact@v4
         with:
           name: release-linux
           retention-days: 90
           path: dist/*
+
+      # The apps as built, for the snaps job to pack rather than build them again. Kept as long
+      # as the rest, for the job to be run again.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snap-binaries
+          retention-days: 90
+          path: |
+            target/release/deskconn-terminal
+            target/release/deskconn-desktop
 
   # The snaps, of the apps the Linux job built. They're packed on this machine, which is Ubuntu
   # 26.04 as their base, core26, is, rather than in a container for each: what the GNOME extension
@@ -89,15 +97,8 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: release-linux
-          path: dist
-
-      - name: Name the apps as built
-        run: |
-          mkdir snap-binaries
-          for app in deskconn-terminal deskconn-desktop; do
-            mv "dist/$app-linux-x86_64" "snap-binaries/$app"
-          done
+          name: snap-binaries
+          path: snap-binaries
 
       # The image's apt takes the amd64v3 variant's packages, which snapcraft doesn't know of: it
       # finds none of its stage-packages (canonical/craft-parts#1796). apt is set back to amd64's,
@@ -156,12 +157,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Build
-        run: |
-          cargo build --locked --release
-          mkdir dist
-          for app in deskconn-terminal deskconn-desktop; do
-            cp "target/release/$app" "dist/$app-macos-arm64"
-          done
+        run: cargo build --locked --release
+
+      # Each app as a .app, in a .dmg to drag it to Applications from.
+      - name: Package
+        run: packaging/package.sh macos
 
       - uses: actions/upload-artifact@v4
         with:

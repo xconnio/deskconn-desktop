@@ -2,3 +2,4 @@
 .idea
 /snap-build
 /*.snap
+/dist

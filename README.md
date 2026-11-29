@@ -54,6 +54,14 @@ Run the **Prepare release** workflow with the new version: it opens a pull reque
 Merging that publishes the `v<version>` GitHub release, with both apps for Linux and macOS. The
 snaps are built too, but aren't part of the release: CI keeps them with each run, to try out.
 
+`packaging/package.sh linux|macos` packs the apps, built with `make release`, into `dist/`:
+
+- Linux: `<app>-<version>-linux-x86_64.tar.gz`, a folder named `<app>` with the app, a README and
+  the license. A newer one unpacks over it.
+- macOS: `<app>-<version>-macos-arm64.dmg`, the app to drag to Applications. It isn't signed with
+  a Developer ID yet, so the first time, macOS won't open it: open it from System Settings →
+  Privacy & Security → **Open Anyway**.
+
 ## Notes
 
 GPUI comes from Zed's repository at a release tag. Its dependency `zed-async-tar` needs `xattr`
