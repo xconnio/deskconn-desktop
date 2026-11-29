@@ -23,7 +23,9 @@ concurrency:
 jobs:
   linux:
     name: Linux
-    runs-on: ubuntu-latest
+    # Not ubuntu-latest: the snaps pack what this builds, which is to be built on Ubuntu 26.04, as
+    # their base, core26, is, or older. A newer Ubuntu would have it need a newer C library.
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
 
@@ -66,6 +68,63 @@ jobs:
           name: deskconn-terminal-linux
           retention-days: 90
           path: dist/*
+
+      # The apps as built, for the snaps job to pack rather than build them again.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snap-binaries
+          retention-days: 1
+          path: |
+            target/release/deskconn-terminal
+            target/release/deskconn-desktop
+
+  # The snaps, of the apps the Linux job built. They're packed on this machine, which is Ubuntu
+  # 26.04 as their base, core26, is, rather than in a container for each: what the GNOME extension
+  # installs, its SDK, is installed once for both.
+  snaps:
+    name: Snaps
+    needs: linux
+    runs-on: ubuntu-26.04
+    steps:
+      # With tags, for a snap of a tagged commit to be versioned without the commit. A release is
+      # tagged after its build, though, by the release job, so its snaps here have the commit. On
+      # a pull request, the commit is GitHub's merge of it into main, which is what's built.
+      - uses: actions/checkout@v7
+        with:
+          fetch-tags: true
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: snap-binaries
+          path: snap-binaries
+
+      # The image's apt takes the amd64v3 variant's packages, which snapcraft doesn't know of: it
+      # finds none of its stage-packages (canonical/craft-parts#1796). apt is set back to amd64's,
+      # as on Ubuntu elsewhere.
+      - name: Use amd64's packages
+        run: |
+          for conf in $(grep -rl 'APT::Architecture-Variants' /etc/apt/apt.conf /etc/apt/apt.conf.d 2>/dev/null); do
+            echo "In $conf, removing:"; grep 'APT::Architecture-Variants' "$conf"
+            sudo sed -i '/APT::Architecture-Variants/d' "$conf"
+          done
+          sudo apt-get update -q
+          ls /var/lib/apt/lists | grep -q '_binary-amd64_Packages' || {
+            echo "apt still has no amd64 package lists" >&2; exit 1
+          }
+
+      - name: Install snapcraft
+        run: sudo snap install snapcraft --classic
+
+      - name: Pack the snaps
+        run: |
+          make snap-terminal snap-desktop SNAP_BINARIES=snap-binaries \
+            SNAPCRAFT="sudo snapcraft" SNAPCRAFT_ARGS=--destructive-mode
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snaps
+          retention-days: 90
+          path: '*.snap'
 
   # The code is the same on macOS, whose minutes cost ten times Linux's: it's only built there,
   # while formatting, lints and tests run on Linux.
