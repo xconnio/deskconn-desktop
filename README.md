@@ -1,0 +1,46 @@
+# DeskConn Desktop
+
+Native desktop apps for your DeskConn machines, built with [GPUI](https://www.gpui.rs). They
+connect through the local deskconn daemon (`desk serve`), as the `desk` CLI does.
+
+| App | |
+|---|---|
+| [DeskConn Terminal](apps/deskconn-terminal) | Terminals on your machines, in tabs |
+
+## Layout
+
+The repository is one Cargo workspace, so every app builds with the same dependencies, GPUI
+among them.
+
+- `apps/`: the apps. Each is a library, the app's views, and an executable that runs it in a
+  window of its own.
+
+## Building
+
+```sh
+make run      # build and run DeskConn Terminal
+make test     # unit tests
+make check    # formatting and lints
+make release  # optimized builds in target/release/
+make snap     # DeskConn Terminal's snap, with snapcraft
+```
+
+### Requirements
+
+- On Linux, the development packages GPUI needs. On Debian and Ubuntu:
+
+  ```sh
+  sudo apt install build-essential clang cmake pkg-config libxkbcommon-dev \
+    libxkbcommon-x11-dev libwayland-dev libxcb1-dev libx11-xcb-dev libvulkan-dev \
+    libfontconfig-dev libfreetype-dev libzstd-dev
+  ```
+
+- On Linux, [Zig](https://ziglang.org/download/) 0.17 to build libghostty-vt from source (set
+  `ZIG` if it isn't on your `PATH`). macOS uses Ghostty's prebuilt library. Either way, it's
+  linked statically, so the apps need nothing else to run.
+
+## Notes
+
+GPUI comes from Zed's repository at a release tag. Its dependency `zed-async-tar` needs `xattr`
+0.2, which no longer builds with current `libc`. `vendor/xattr` is that crate with a one-line fix,
+applied through `[patch.crates-io]` until GPUI moves on.

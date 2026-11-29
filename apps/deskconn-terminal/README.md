@@ -7,28 +7,8 @@ It connects through the local deskconn daemon (`desk serve`), as the `desk` CLI 
 opens the machines the CLI knows about (`desk ls`). Each tab is a persistent session on its
 machine: a lost connection is restored without losing the shell, and closing the tab ends it.
 
-```sh
-make run      # build and run
-make test     # unit tests
-make check    # formatting and lints
-make release  # optimized build in target/release/
-make snap     # snap package, with snapcraft
-```
-
-## Requirements
-
-- A signed-in `desk` CLI with its daemon running (`desk auth login`, then `desk serve`).
-- On Linux, the development packages GPUI needs. On Debian and Ubuntu:
-
-  ```sh
-  sudo apt install build-essential clang cmake pkg-config libxkbcommon-dev \
-    libxkbcommon-x11-dev libwayland-dev libxcb1-dev libx11-xcb-dev libvulkan-dev \
-    libfontconfig-dev libfreetype-dev libzstd-dev
-  ```
-
-- On Linux, [Zig](https://ziglang.org/download/) 0.17 to build libghostty-vt from source (set
-  `ZIG` if it isn't on your `PATH`). macOS uses Ghostty's prebuilt library. Either way, it's
-  linked statically, so the app needs nothing else to run.
+It needs a signed-in `desk` CLI with its daemon running (`desk auth login`, then `desk serve`).
+It's built from the root of the repository: see its [README](../../README.md).
 
 ## Keys
 
@@ -89,10 +69,6 @@ are kept in `settings.json`, in `~/.config/deskconn-terminal` on Linux and
   terminal, white on aubergine.
 
 ## Notes
-
-GPUI comes from Zed's repository at a release tag. Its dependency `zed-async-tar` needs `xattr`
-0.2, which no longer builds with current `libc`. `vendor/xattr` is that crate with a one-line fix,
-applied through `[patch.crates-io]` until GPUI moves on.
 
 The terminal font, [JetBrains Mono](https://www.jetbrains.com/lp/mono/), is bundled from
 `assets/fonts` under the SIL Open Font License (`assets/fonts/OFL.txt`).

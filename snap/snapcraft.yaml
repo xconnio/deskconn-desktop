@@ -13,7 +13,7 @@ description: |
 
     sudo snap connect deskconn-terminal:deskconn
 license: MIT
-icon: assets/icon.png
+icon: apps/deskconn-terminal/assets/icon.png
 grade: stable
 confinement: strict
 compression: lzo
@@ -39,6 +39,9 @@ parts:
   deskconn-terminal:
     plugin: rust
     source: .
+    # The app, in the workspace at the root.
+    rust-path:
+      - apps/deskconn-terminal
     build-packages:
       - clang
       - cmake
@@ -60,7 +63,7 @@ parts:
       - libxkbcommon-x11-0
     override-build: |
       set -eu
-      version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml | head -n 1)
+      version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' apps/deskconn-terminal/Cargo.toml | head -n 1)
       revision=$(git -C "$CRAFT_PROJECT_DIR" -c safe.directory="$CRAFT_PROJECT_DIR" rev-parse HEAD)
       if [ -z "$(git -C "$CRAFT_PROJECT_DIR" -c safe.directory="$CRAFT_PROJECT_DIR" \
         tag --points-at "$revision" --list "v$version")" ]; then

@@ -1,19 +1,19 @@
 run:
-	cargo run
+	cargo run -p deskconn-terminal
 
 test:
-	cargo test
+	cargo test --workspace
 
 # Needs a running, signed-in deskconn daemon.
 test-daemon:
-	cargo test -- --ignored
+	cargo test --workspace -- --ignored
 
 check:
 	cargo fmt --check
-	cargo clippy --all-targets -- -D warnings
+	cargo clippy --workspace --all-targets -- -D warnings
 
 release:
-	cargo build --release
+	cargo build --workspace --release
 
 # A snap, with snapcraft.
 snap:

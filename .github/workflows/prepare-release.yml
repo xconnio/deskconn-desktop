@@ -1,7 +1,7 @@
 name: Prepare release
 
-# Opens a PR that bumps Cargo.toml to the given version. Merging it releases
-# that version (see the release job in main.yml).
+# Opens a PR that bumps DeskConn Terminal (apps/deskconn-terminal/Cargo.toml) to the given
+# version. Merging it releases that version (see the release job in main.yml).
 on:
   workflow_dispatch:
     inputs:
@@ -41,10 +41,11 @@ jobs:
             echo "$branch already exists; review its pull request instead" >&2; exit 1
           fi
 
-          # Cargo.toml and Cargo.lock; fails if it's already this version.
-          current=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          # The app's Cargo.toml and Cargo.lock; fails if it's already this version.
+          manifest=apps/deskconn-terminal/Cargo.toml
+          current=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$manifest" | head -n 1)
           [[ "$current" != "$VERSION" ]] || { echo "Already at $VERSION" >&2; exit 1; }
-          sed -i "0,/^version = \".*\"$/s//version = \"$VERSION\"/" Cargo.toml
+          sed -i "0,/^version = \".*\"$/s//version = \"$VERSION\"/" "$manifest"
           cargo update --workspace
 
           git switch -c "$branch"

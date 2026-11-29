@@ -50,10 +50,10 @@ jobs:
 
       # Lints, tests and the build all run in release mode, to share what they compile.
       - name: Lint
-        run: cargo clippy --locked --release --all-targets -- -D warnings
+        run: cargo clippy --locked --release --workspace --all-targets -- -D warnings
 
       - name: Test
-        run: cargo test --locked --release
+        run: cargo test --locked --release --workspace
 
       - name: Build
         run: |
@@ -91,8 +91,9 @@ jobs:
           retention-days: 90
           path: dist/*
 
-  # Releases Cargo.toml's version once it lands on main without a tag yet, i.e.
-  # after merging a "Prepare release" pull request (or any other version bump).
+  # Releases DeskConn Terminal's version, in apps/deskconn-terminal/Cargo.toml, once it lands on
+  # main without a tag yet, i.e. after merging a "Prepare release" pull request (or any other
+  # version bump).
   release:
     if: github.event_name == 'push'
     needs: [linux, macos]
@@ -108,7 +109,7 @@ jobs:
       - name: Check for an unreleased version
         id: version
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' apps/deskconn-terminal/Cargo.toml | head -n 1)
           if git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null; then
             echo "v$version is already released"
           else
