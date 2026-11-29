@@ -39,6 +39,12 @@ parts:
   deskconn-terminal:
     plugin: rust
     source: .
+    # craftctl default runs the plugin's build apart from override-build, so what that exports
+    # doesn't reach cargo: ZIG is set here.
+    after:
+      - zig
+    build-environment:
+      - ZIG: $CRAFT_STAGE/zig/zig
     # The app, in the workspace at the root.
     rust-path:
       - apps/deskconn-terminal
@@ -70,12 +76,19 @@ parts:
         version="$version+$(printf '%.7s' "$revision")"
       fi
       craftctl set version="$version"
-
-      # libghostty-vt is built from source on Linux, with Zig.
-      zig="$CRAFT_PART_BUILD/zig"
-      mkdir -p "$zig"
-      curl -fsSL "https://ziglang.org/download/0.17.1/zig-$(uname -m)-linux-0.17.1.tar.xz" |
-        tar -xJ --strip-components=1 -C "$zig"
-      export ZIG="$zig/zig"
-
       craftctl default
+
+  # Zig, to build libghostty-vt from source with, as it's built on Linux. It's staged for the app's
+  # build, not shipped in the snap.
+  zig:
+    plugin: nil
+    build-packages:
+      - curl
+      - xz-utils
+    override-build: |
+      set -eu
+      mkdir -p "$CRAFT_PART_INSTALL/zig"
+      curl -fsSL "https://ziglang.org/download/0.17.1/zig-$(uname -m)-linux-0.17.1.tar.xz" |
+        tar -xJ --strip-components=1 -C "$CRAFT_PART_INSTALL/zig"
+    prime:
+      - -zig
