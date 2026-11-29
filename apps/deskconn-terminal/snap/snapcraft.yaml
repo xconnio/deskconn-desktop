@@ -21,11 +21,14 @@ confinement: strict
 compression: lzo
 
 plugs:
-  # The desk CLI's configuration and its daemon's socket, in ~/.deskconn.
+  # The desk CLI's configuration, read, and its daemon's socket, in ~/.deskconn. Connecting to
+  # the socket takes writing to it; nothing else there is written. As asked of the store.
   deskconn:
     interface: personal-files
-    write:
+    read:
       - $HOME/.deskconn
+    write:
+      - $HOME/.deskconn/deskconn.sock
 
 apps:
   deskconn-terminal:
