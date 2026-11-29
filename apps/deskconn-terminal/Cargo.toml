@@ -1,0 +1,36 @@
+[package]
+name = "deskconn-terminal"
+version = "0.3.0"
+description = "Standalone terminal for your DeskConn machines"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# The app as a library, for other apps to show its views once they're split from its window,
+# and the executable that runs it alone.
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "deskconn-terminal"
+path = "src/main.rs"
+# Its docs would overwrite the library's, of the same name.
+doc = false
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+dirs.workspace = true
+futures.workspace = true
+ghostty-vt.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml_ng.workspace = true
+tokio.workspace = true
+xconn.workspace = true
+xconn-crypto.workspace = true
+zeroize.workspace = true

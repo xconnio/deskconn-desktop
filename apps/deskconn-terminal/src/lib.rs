@@ -44,7 +44,8 @@ pub fn runtime() -> &'static tokio::runtime::Runtime {
     &RUNTIME
 }
 
-fn main() {
+/// Runs the app alone, in a window of its own, until it's quit.
+pub fn run() {
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     if let Err(err) = desktop::register() {
         eprintln!("register with the desktop: {err:#}");
