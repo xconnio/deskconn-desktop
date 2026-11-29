@@ -21,12 +21,12 @@ among them.
 ## Building
 
 ```sh
-make run      # build and run DeskConn Terminal
-make desktop  # build and run DeskConn Desktop
-make test     # unit tests
-make check    # formatting and lints
-make release  # optimized builds in target/release/
-make snap     # DeskConn Terminal's snap, with snapcraft
+make run            # build and run DeskConn Terminal
+make desktop        # build and run DeskConn Desktop
+make test           # unit tests
+make check          # formatting and lints
+make release        # optimized builds in target/release/
+make snap-terminal  # DeskConn Terminal's snap, with snapcraft
 ```
 
 ### Requirements
@@ -42,6 +42,8 @@ make snap     # DeskConn Terminal's snap, with snapcraft
 - On Linux, [Zig](https://ziglang.org/download/) 0.17 to build libghostty-vt from source (set
   `ZIG` if it isn't on your `PATH`). macOS uses Ghostty's prebuilt library. Either way, it's
   linked statically, so the apps need nothing else to run.
+
+- For the snaps, `snapcraft` and `rsync`.
 
 ## Notes
 

@@ -73,8 +73,10 @@ are kept in `settings.json`, in `~/.config/deskconn-terminal` on Linux and
 The terminal font, [JetBrains Mono](https://www.jetbrains.com/lp/mono/), is bundled from
 `assets/fonts` under the SIL Open Font License (`assets/fonts/OFL.txt`).
 
-The snap needs access to the `desk` CLI's configuration and daemon in `~/.deskconn`, which it's
-given with `sudo snap connect deskconn-terminal:deskconn`.
+Its snap is built with `make snap-terminal`, from [`snap/`](snap) here, in a copy of the
+repository in `snap-build/deskconn-terminal`: the [Makefile](../../Makefile) says why. The snap
+needs access to the `desk` CLI's configuration and daemon in `~/.deskconn`, which it's given with
+`sudo snap connect deskconn-terminal:deskconn`.
 
 On Linux, the app registers itself with the desktop on startup, unless it's a snap. It writes an entry to
 `~/.local/share/applications` and its icon to `~/.local/share/icons`, both named after its app ID,

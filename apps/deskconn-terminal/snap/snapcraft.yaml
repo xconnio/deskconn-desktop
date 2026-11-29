@@ -1,3 +1,4 @@
+# DeskConn Terminal's snap, built with `make snap-terminal`: the Makefile says how.
 name: deskconn-terminal
 base: core26
 adopt-info: deskconn-terminal
