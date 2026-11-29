@@ -3,6 +3,8 @@ resolver = "3"
 members = ["apps/*", "crates/*"]
 
 [workspace.package]
+# The apps' version, which they share: they're released together, as one.
+version = "0.3.0"
 authors = ["XConnIO <info@xconn.io>"]
 edition = "2024"
 license = "MIT"

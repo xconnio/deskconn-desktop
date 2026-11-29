@@ -38,11 +38,12 @@ release:
 # its build, its icon, and its version. What snapcraft leaves in it, building on this machine
 # rather than in a container, is kept, for it to start from what it did before.
 #
-# A snap's version is its app's, from its Cargo.toml, with the commit after it unless the commit
-# is tagged with it: v<version> for the terminal, deskconn-desktop-v<version> for the desktop.
-# Uncommitted changes, new files included, add -dirty to it. make writes it in the copy of the app's snapcraft.yaml
-# that snapcraft builds from: set in a part instead, with craftctl, a build after another fails,
-# as snapcraft then finds it set already.
+# A snap's version is the apps', from the workspace's Cargo.toml, with the commit after it unless
+# the commit is tagged v<version>. Uncommitted changes, new files included, add -dirty to it.
+# SNAP_VERSION=<version> gives it outright, as CI does for a release, which is tagged only once
+# it's built. make writes it in the copy of the app's snapcraft.yaml that snapcraft builds from:
+# set in a part instead, with craftctl, a build after another fails, as snapcraft then finds it
+# set already.
 #
 # snapcraft runs with --verbosity debug, to show all it does: a failed build then says why.
 # SNAPCRAFT and SNAPCRAFT_ARGS change how it's run: CI packs on an Ubuntu 26.04 machine of its own,
@@ -53,13 +54,14 @@ SNAP_BUILD := snap-build
 # core26's C library: an app built against a newer one won't start in its snap.
 SNAP_GLIBC := 2.43
 SNAP_BINARIES ?=
+SNAP_VERSION ?=
 SNAPCRAFT ?= snapcraft
 SNAPCRAFT_ARGS ?=
 
 # The app as built, to pack.
 snap_binary = $(if $(SNAP_BINARIES),$(SNAP_BINARIES)/$(1),target/release/$(1))
 
-# $(call snap,<app>,<tag prefix>) builds the app, unless it's built already, makes its snap in
+# $(call snap,<app>) builds the app, unless it's built already, makes its snap in
 # snap-build/<app>, and moves the snap here.
 define snap
 	$(if $(SNAP_BINARIES),,RUSTFLAGS= CARGO_ENCODED_RUSTFLAGS= cargo build --release --locked -p $(1))
@@ -81,16 +83,19 @@ define snap
 	cp -r apps/$(1)/snap $(SNAP_BUILD)/$(1)/snap
 	install -m 755 $(call snap_binary,$(1)) $(SNAP_BUILD)/$(1)/app/bin/$(1)
 	cp apps/$(1)/assets/icon.png $(SNAP_BUILD)/$(1)/icon.png
-	version=$$(sed -n 's/^version = "\(.*\)"$$/\1/p' apps/$(1)/Cargo.toml | head -n 1); \
+	version='$(SNAP_VERSION)'; \
 	if [ -z "$$version" ]; then \
-		echo "Found no version in apps/$(1)/Cargo.toml." >&2; \
-		exit 1; \
-	fi; \
-	if [ -z "$$(git tag --points-at HEAD --list "$(2)$$version")" ]; then \
-		version="$$version+$$(git rev-parse HEAD | cut -c 1-7)"; \
-	fi; \
-	if [ -n "$$(git status --porcelain -- . $(if $(SNAP_BINARIES),':!$(SNAP_BINARIES)'))" ]; then \
-		version="$$version-dirty"; \
+		version=$$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"$$/\1/p' Cargo.toml); \
+		if [ -z "$$version" ]; then \
+			echo "Found no version in Cargo.toml's [workspace.package]." >&2; \
+			exit 1; \
+		fi; \
+		if [ -z "$$(git tag --points-at HEAD --list "v$$version")" ]; then \
+			version="$$version+$$(git rev-parse HEAD | cut -c 1-7)"; \
+		fi; \
+		if [ -n "$$(git status --porcelain -- . $(if $(SNAP_BINARIES),':!$(SNAP_BINARIES)'))" ]; then \
+			version="$$version-dirty"; \
+		fi; \
 	fi; \
 	sed -i "s/^version: set-by-make$$/version: '$$version'/" $(SNAP_BUILD)/$(1)/snap/snapcraft.yaml; \
 	grep -qx "version: '$$version'" $(SNAP_BUILD)/$(1)/snap/snapcraft.yaml
@@ -99,10 +104,10 @@ define snap
 endef
 
 snap-terminal:
-	$(call snap,deskconn-terminal,v)
+	$(call snap,deskconn-terminal)
 
 snap-desktop:
-	$(call snap,deskconn-desktop,deskconn-desktop-v)
+	$(call snap,deskconn-desktop)
 
 clean:
 	cargo clean

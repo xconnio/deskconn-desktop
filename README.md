@@ -47,6 +47,13 @@ make snap-desktop   # DeskConn Desktop's snap
 - For the snaps, `snapcraft` and `objdump` (binutils), on Ubuntu 26.04 or older: the apps are built for their snaps as they
   are for running, and the snaps' base, core26, is Ubuntu 26.04.
 
+## Releases
+
+The apps share one version, in `Cargo.toml`'s `[workspace.package]`, and are released together.
+Run the **Prepare release** workflow with the new version: it opens a pull request that bumps it.
+Merging that publishes the `v<version>` GitHub release, with both apps for Linux and macOS and
+their snaps.
+
 ## Notes
 
 GPUI comes from Zed's repository at a release tag. Its dependency `zed-async-tar` needs `xattr`

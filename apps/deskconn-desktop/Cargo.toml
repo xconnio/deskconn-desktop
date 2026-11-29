@@ -1,6 +1,6 @@
 [package]
 name = "deskconn-desktop"
-version = "0.1.0"
+version.workspace = true
 description = "The DeskConn apps in one window, picked from a sidebar"
 authors.workspace = true
 edition.workspace = true

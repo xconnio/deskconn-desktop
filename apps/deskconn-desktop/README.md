@@ -24,5 +24,4 @@ Like DeskConn Terminal's, the snap needs access to the `desk` CLI's configuratio
 `~/.deskconn`, given with `sudo snap connect deskconn-desktop:deskconn`. Its settings are its own,
 apart from those of DeskConn Terminal's snap.
 
-Its releases are to be tagged `deskconn-desktop-v<version>`, as `v<version>` is DeskConn
-Terminal's; a build from anything else has the commit in its version.
+It's released with DeskConn Terminal, at the same version: see the [README](../../README.md).

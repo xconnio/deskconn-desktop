@@ -1,7 +1,7 @@
 name: Prepare release
 
-# Opens a PR that bumps DeskConn Terminal (apps/deskconn-terminal/Cargo.toml) to the given
-# version. Merging it releases that version (see the release job in main.yml).
+# Opens a PR that bumps the apps, which share their version (Cargo.toml's [workspace.package]), to
+# the given version. Merging it releases that version (see the release job in main.yml).
 on:
   workflow_dispatch:
     inputs:
@@ -41,11 +41,12 @@ jobs:
             echo "$branch already exists; review its pull request instead" >&2; exit 1
           fi
 
-          # The app's Cargo.toml and Cargo.lock; fails if it's already this version.
-          manifest=apps/deskconn-terminal/Cargo.toml
-          current=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$manifest" | head -n 1)
+          # The workspace's Cargo.toml, which the apps take their version from, and Cargo.lock;
+          # fails if it's already this version.
+          current=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          [[ -n "$current" ]] || { echo "No version in Cargo.toml's [workspace.package]" >&2; exit 1; }
           [[ "$current" != "$VERSION" ]] || { echo "Already at $VERSION" >&2; exit 1; }
-          sed -i "0,/^version = \".*\"$/s//version = \"$VERSION\"/" "$manifest"
+          sed -i "/^\[workspace.package\]/,/^\[/s/^version = \".*\"$/version = \"$VERSION\"/" Cargo.toml
           cargo update --workspace
 
           git switch -c "$branch"
@@ -54,4 +55,4 @@ jobs:
           git commit -am "Release $VERSION"
           git push origin "$branch"
           gh pr create --base main --head "$branch" --title "Release $VERSION" \
-            --body "Bumps the app to $VERSION. Merging this builds the executables and publishes the v$VERSION GitHub release."
+            --body "Bumps the apps to $VERSION. Merging this builds them and their snaps, and publishes the v$VERSION GitHub release."

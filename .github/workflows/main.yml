@@ -61,22 +61,16 @@ jobs:
         run: |
           cargo build --locked --release
           mkdir dist
-          cp target/release/deskconn-terminal dist/deskconn-terminal-linux-x86_64
+          for app in deskconn-terminal deskconn-desktop; do
+            cp "target/release/$app" "dist/$app-linux-x86_64"
+          done
 
+      # For the release, and for the snaps job to pack rather than build them again.
       - uses: actions/upload-artifact@v4
         with:
-          name: deskconn-terminal-linux
+          name: release-linux
           retention-days: 90
           path: dist/*
-
-      # The apps as built, for the snaps job to pack rather than build them again.
-      - uses: actions/upload-artifact@v4
-        with:
-          name: snap-binaries
-          retention-days: 1
-          path: |
-            target/release/deskconn-terminal
-            target/release/deskconn-desktop
 
   # The snaps, of the apps the Linux job built. They're packed on this machine, which is Ubuntu
   # 26.04 as their base, core26, is, rather than in a container for each: what the GNOME extension
@@ -87,7 +81,7 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       # With tags, for a snap of a tagged commit to be versioned without the commit. A release is
-      # tagged after its build, though, by the release job, so its snaps here have the commit. On
+      # tagged only after this, by the release job, so its snaps are given their version below. On
       # a pull request, the commit is GitHub's merge of it into main, which is what's built.
       - uses: actions/checkout@v7
         with:
@@ -95,8 +89,15 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: snap-binaries
-          path: snap-binaries
+          name: release-linux
+          path: dist
+
+      - name: Name the apps as built
+        run: |
+          mkdir snap-binaries
+          for app in deskconn-terminal deskconn-desktop; do
+            mv "dist/$app-linux-x86_64" "snap-binaries/$app"
+          done
 
       # The image's apt takes the amd64v3 variant's packages, which snapcraft doesn't know of: it
       # finds none of its stage-packages (canonical/craft-parts#1796). apt is set back to amd64's,
@@ -115,14 +116,29 @@ jobs:
       - name: Install snapcraft
         run: sudo snap install snapcraft --classic
 
+      # On main, a version that isn't tagged yet is being released, by the release job, which
+      # tags it once this is done: its snaps have the version alone, not the commit.
       - name: Pack the snaps
         run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          [ -n "$version" ] || { echo "No version in Cargo.toml's [workspace.package]" >&2; exit 1; }
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            # 2 is no such tag; anything else but 0 is git failing, which isn't taken as either.
+            tagged=0
+            git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null || tagged=$?
+            case $tagged in
+              0) ;;
+              2) release_version=$version ;;
+              *) echo "Couldn't check for the tag v$version" >&2; exit 1 ;;
+            esac
+          fi
           make snap-terminal snap-desktop SNAP_BINARIES=snap-binaries \
+            SNAP_VERSION="${release_version:-}" \
             SNAPCRAFT="sudo snapcraft" SNAPCRAFT_ARGS=--destructive-mode
 
       - uses: actions/upload-artifact@v4
         with:
-          name: snaps
+          name: release-snaps
           retention-days: 90
           path: '*.snap'
 
@@ -142,20 +158,22 @@ jobs:
         run: |
           cargo build --locked --release
           mkdir dist
-          cp target/release/deskconn-terminal dist/deskconn-terminal-macos-arm64
+          for app in deskconn-terminal deskconn-desktop; do
+            cp "target/release/$app" "dist/$app-macos-arm64"
+          done
 
       - uses: actions/upload-artifact@v4
         with:
-          name: deskconn-terminal-macos
+          name: release-macos
           retention-days: 90
           path: dist/*
 
-  # Releases DeskConn Terminal's version, in apps/deskconn-terminal/Cargo.toml, once it lands on
-  # main without a tag yet, i.e. after merging a "Prepare release" pull request (or any other
-  # version bump).
+  # Releases the apps' version, in Cargo.toml's [workspace.package], once it lands on main without
+  # a tag yet, i.e. after merging a "Prepare release" pull request (or any other version bump):
+  # both apps, for Linux and macOS, and their snaps.
   release:
     if: github.event_name == 'push'
-    needs: [linux, macos]
+    needs: [linux, macos, snaps]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -168,17 +186,21 @@ jobs:
       - name: Check for an unreleased version
         id: version
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' apps/deskconn-terminal/Cargo.toml | head -n 1)
-          if git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null; then
-            echo "v$version is already released"
-          else
-            echo "version=$version" >> "$GITHUB_OUTPUT"
-          fi
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          [ -n "$version" ] || { echo "No version in Cargo.toml's [workspace.package]" >&2; exit 1; }
+          # 2 is no such tag; anything else but 0 is git failing, which isn't taken as either.
+          tagged=0
+          git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null || tagged=$?
+          case $tagged in
+            0) echo "v$version is already released" ;;
+            2) echo "version=$version" >> "$GITHUB_OUTPUT" ;;
+            *) echo "Couldn't check for the tag v$version" >&2; exit 1 ;;
+          esac
 
       - if: steps.version.outputs.version
         uses: actions/download-artifact@v4
         with:
-          pattern: deskconn-terminal-*
+          pattern: release-*
           path: release
           merge-multiple: true
 
@@ -191,4 +213,4 @@ jobs:
         run: |
           sha256sum * > SHA256SUMS
           gh release create "v$VERSION" * --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "DeskConn Terminal v$VERSION" --generate-notes
+            --title "DeskConn v$VERSION" --generate-notes

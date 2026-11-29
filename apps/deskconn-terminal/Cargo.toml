@@ -1,6 +1,6 @@
 [package]
 name = "deskconn-terminal"
-version = "0.3.0"
+version.workspace = true
 description = "Standalone terminal for your DeskConn machines"
 authors.workspace = true
 edition.workspace = true
