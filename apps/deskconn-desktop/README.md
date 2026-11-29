@@ -12,3 +12,15 @@ terminal's settings are those of DeskConn Terminal, in the same `settings.json`.
 It's built from the root of the repository: see its [README](../../README.md). On Linux, it
 registers itself with the desktop as DeskConn Terminal does, under its own app ID,
 `io.xconn.deskconn.desktop`.
+
+## Snap
+
+Its snap is built with `make snap-desktop`, from [`snap/`](snap) here, in a copy of the repository
+in `snap-build/deskconn-desktop`: the [Makefile](../../Makefile) says why.
+
+Like DeskConn Terminal's, the snap needs access to the `desk` CLI's configuration and daemon in
+`~/.deskconn`, given with `sudo snap connect deskconn-desktop:deskconn`. Its settings are its own,
+apart from those of DeskConn Terminal's snap.
+
+Its releases are to be tagged `deskconn-desktop-v<version>`, as `v<version>` is DeskConn
+Terminal's; a build from anything else has the commit in its version.

@@ -47,7 +47,10 @@ endef
 snap-terminal:
 	$(call snap,deskconn-terminal)
 
+snap-desktop:
+	$(call snap,deskconn-desktop)
+
 clean:
 	cargo clean
 
-.PHONY: run desktop test test-daemon check release snap-terminal clean
+.PHONY: run desktop test test-daemon check release snap-terminal snap-desktop clean

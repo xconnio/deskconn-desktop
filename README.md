@@ -27,6 +27,7 @@ make test           # unit tests
 make check          # formatting and lints
 make release        # optimized builds in target/release/
 make snap-terminal  # DeskConn Terminal's snap, with snapcraft
+make snap-desktop   # DeskConn Desktop's snap
 ```
 
 ### Requirements

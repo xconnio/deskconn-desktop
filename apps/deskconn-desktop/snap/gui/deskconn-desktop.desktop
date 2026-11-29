@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=DeskConn Desktop
+Comment=Your DeskConn machines, in one window
+Exec=deskconn-desktop
+Icon=${SNAP}/meta/gui/icon.png
+StartupWMClass=io.xconn.deskconn.desktop
+Categories=System;Utility;
