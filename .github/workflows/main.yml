@@ -23,18 +23,18 @@ concurrency:
 jobs:
   linux:
     name: Linux
-    # Not ubuntu-latest: the snaps pack what this builds, which is to be built on Ubuntu 26.04, as
-    # their base, core26, is, or older. A newer Ubuntu would have it need a newer C library.
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
+    # Built against glibc 2.28, the oldest the apps support: they run on it or newer, such as
+    # Ubuntu 20.04, Debian 10, RHEL 8 and the core26 snaps.
+    container: quay.io/pypa/manylinux_2_28_x86_64
     steps:
-      - uses: actions/checkout@v7
-
       - name: Install build dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y clang cmake pkg-config libxkbcommon-dev libxkbcommon-x11-dev \
-            libwayland-dev libxcb1-dev libx11-xcb-dev libvulkan-dev libfontconfig-dev \
-            libfreetype-dev libzstd-dev
+          dnf install -y clang cmake pkgconf-pkg-config xz libxkbcommon-devel \
+            libxkbcommon-x11-devel wayland-devel libxcb-devel libX11-devel vulkan-loader-devel \
+            fontconfig-devel freetype-devel libzstd-devel
+
+      - uses: actions/checkout@v7
 
       # Builds libghostty-vt, for which Ghostty has no prebuilt library on Linux.
       - uses: mlugg/setup-zig@v2
@@ -46,6 +46,8 @@ jobs:
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: manylinux_2_28
 
       - name: Check formatting
         run: cargo fmt --check
