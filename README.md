@@ -54,6 +54,8 @@ Run the **Prepare release** workflow with the new version: it opens a pull reque
 Merging that publishes the `v<version>` GitHub release, with both apps for Linux and macOS. The
 snaps are built too, but aren't part of the release: CI keeps them with each run, to try out.
 
+The Linux releases run on glibc 2.31 (Ubuntu 20.04) or newer: CI builds them on Ubuntu 20.04.
+
 `packaging/package.sh linux|macos` packs the apps, built with `make release`, into `dist/`:
 
 - Linux: `<app>-<version>-linux-x86_64.tar.gz`, a folder named `<app>` with the app, a README and

@@ -23,18 +23,23 @@ concurrency:
 jobs:
   linux:
     name: Linux
-    # Not ubuntu-latest: the snaps pack what this builds, which is to be built on Ubuntu 26.04, as
-    # their base, core26, is, or older. A newer Ubuntu would have it need a newer C library.
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
+    # Built against Ubuntu 20.04's C library, glibc 2.31, the oldest the apps support: a binary
+    # needs the C library it was built against or newer, so this runs on Ubuntu 20.04 and later,
+    # and in the core26 snaps.
+    container: ubuntu:20.04
     steps:
-      - uses: actions/checkout@v7
-
+      # Before checkout, which needs git to clone rather than download a tarball.
       - name: Install build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
         run: |
-          sudo apt-get update
-          sudo apt-get install -y clang cmake pkg-config libxkbcommon-dev libxkbcommon-x11-dev \
-            libwayland-dev libxcb1-dev libx11-xcb-dev libvulkan-dev libfontconfig-dev \
-            libfreetype-dev libzstd-dev
+          apt-get update
+          apt-get install -y curl ca-certificates git xz-utils build-essential clang cmake \
+            pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev \
+            libx11-xcb-dev libvulkan-dev libfontconfig-dev libfreetype-dev libzstd-dev
+
+      - uses: actions/checkout@v7
 
       # Builds libghostty-vt, for which Ghostty has no prebuilt library on Linux.
       - uses: mlugg/setup-zig@v2
@@ -45,7 +50,11 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      # Keyed by the image: its key doesn't otherwise change with it, and cargo doesn't rebuild
+      # what was built against another C library.
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ubuntu-20.04
 
       - name: Check formatting
         run: cargo fmt --check
