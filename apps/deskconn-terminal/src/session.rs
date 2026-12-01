@@ -1,7 +1,8 @@
 //! A tab's persistent terminal session on a machine.
 //!
 //! The session runs on the machine and outlives its connection: when the connection is lost,
-//! it's attached again and only the output missed in the meantime is restored.
+//! it's attached again and only the output missed in the meantime is restored. An attachment
+//! over the Hub moves, quietly, to a direct path once the daemon has one.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -22,6 +23,10 @@ const SETUP_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long a lost connection is tried again.
 const RECONNECT_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const RETRY_MAX: Duration = Duration::from_secs(5);
+/// How long an attachment over the Hub first waits to check for a direct path, and the
+/// longest it waits between checks.
+const DIRECT_CHECK_MIN: Duration = Duration::from_secs(1);
+const DIRECT_CHECK_MAX: Duration = Duration::from_secs(30);
 /// The most input one frame carries, well within the machine's limit on a frame.
 const INPUT_MAX: usize = 32 * 1024;
 
@@ -110,6 +115,8 @@ struct Attachment {
     /// The messages read from the stream, ending with an error when it does.
     messages: mpsc::Receiver<Result<Message>>,
     reply: ControlMsg,
+    /// Whether the daemon's connection to the machine took a direct path, rather than the Hub.
+    direct: bool,
 }
 
 impl Session {
@@ -156,11 +163,12 @@ impl Session {
 
     /// Serves an attachment until the session ends, or the connection does (Err, with the
     /// output offset the terminal has seen up to). Unless restore is set, the snapshot the
-    /// output starts with isn't shown.
+    /// output starts with isn't shown. An attachment over the Hub is replaced by one over a
+    /// direct path once the daemon has one.
     async fn serve(
         &mut self,
         attachment: &mut Attachment,
-        restore: bool,
+        mut restore: bool,
         commands: &mut mpsc::UnboundedReceiver<Command>,
         events: &mpsc::UnboundedSender<Event>,
     ) -> Result<Event, u64> {
@@ -170,6 +178,9 @@ impl Session {
         if restore && attachment.reply.history_gap {
             let _ = events.send(Event::OutputLost);
         }
+        let mut direct_wait = DIRECT_CHECK_MIN;
+        let direct_check = sleep(direct_wait);
+        tokio::pin!(direct_check);
         loop {
             let sent = tokio::select! {
                 message = attachment.messages.recv() => match message {
@@ -207,10 +218,60 @@ impl Session {
                 _ = ping.tick() => {
                     attachment.send_control(ControlMsg { op: protocol::OP_PING.into(), ..Default::default() }).await
                 }
+                _ = &mut direct_check, if !attachment.direct => {
+                    // Keys typed while moving wait in commands, for the attachment moved to.
+                    if let Some(moved) = self.move_direct(seen).await {
+                        // The terminal has all the output to offset: then, the snapshot redraws it.
+                        restore = moved.reply.offset != seen;
+                        *attachment = moved;
+                        seen = attachment.reply.offset;
+                        snapshot = attachment.reply.snapshot;
+                        if restore && attachment.reply.history_gap {
+                            let _ = events.send(Event::OutputLost);
+                        }
+                        direct_wait = DIRECT_CHECK_MIN;
+                    } else {
+                        direct_wait = (direct_wait * 2).min(DIRECT_CHECK_MAX);
+                    }
+                    direct_check.as_mut().reset(Instant::now() + direct_wait);
+                    Ok(())
+                }
             };
             if let Err(err) = sent {
                 log(&format!("connection to session {} lost: {err:#}", self.id));
                 return Err(seen);
+            }
+        }
+    }
+
+    /// Attaches to the session again over a direct path, if the daemon has one now, from the
+    /// output offset seen. The machine displaces the attachment it replaces.
+    async fn move_direct(&mut self, seen: u64) -> Option<Attachment> {
+        let direct = async {
+            let daemon = Daemon::connect(&self.dir).await?;
+            daemon.direct(&self.realm).await
+        };
+        match timeout(SETUP_TIMEOUT, direct).await {
+            Ok(Ok(true)) => {}
+            Ok(Ok(false)) => return None,
+            Ok(Err(err)) => {
+                log(&format!("could not check for a direct path: {err:#}"));
+                return None;
+            }
+            Err(_) => return None,
+        }
+        let req = ControlMsg {
+            op: protocol::OP_ATTACH.into(),
+            session: self.id.clone(),
+            token: self.token.clone(),
+            since: Some(seen),
+            ..Default::default()
+        };
+        match self.attach(req).await {
+            Ok(attachment) => Some(attachment),
+            Err(err) => {
+                log(&format!("could not move session {} to a direct path: {err:#}", self.id));
+                None
             }
         }
     }
@@ -290,6 +351,8 @@ impl Session {
 /// and makes req on it. A refusal is a [`Refused`] error.
 async fn request(dir: &std::path::Path, realm: &str, req: &ControlMsg) -> Result<Attachment> {
     let daemon = Daemon::connect(dir).await?;
+    // Unknown, it's taken as direct: the attachment isn't moved.
+    let direct = daemon.direct(realm).await.unwrap_or(true);
     let mut stream = daemon.open_terminal(realm).await?;
     let keys = protocol::exchange_keys(&mut stream).await?;
     protocol::write_frame(&mut stream, &keys.seal_control(req)?).await?;
@@ -327,6 +390,7 @@ async fn request(dir: &std::path::Path, realm: &str, req: &ControlMsg) -> Result
         writer,
         messages,
         reply,
+        direct,
     })
 }
 

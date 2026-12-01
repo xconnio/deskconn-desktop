@@ -95,6 +95,26 @@ impl Daemon {
         Ok(Self { session })
     }
 
+    /// Reports whether the daemon's connection to the machine of realm takes a direct path,
+    /// rather than the Hub.
+    pub async fn direct(&self, realm: &str) -> Result<bool> {
+        let result = self
+            .session
+            .call(PROXY_STREAM)
+            .arg(realm)
+            .arg("")
+            .execute()
+            .await
+            .map_err(|e| anyhow!("check the path to the machine: {}", e.message))?;
+        if let Some(error) = result.error {
+            bail!(
+                "check the path to the machine: {}",
+                describe(&error.uri, error.args.as_deref())
+            );
+        }
+        Ok(matches!(result.args.as_deref(), Some([Value::Bool(true), ..])))
+    }
+
     /// Opens a stream to the persistent terminal sessions of the machine of realm.
     pub async fn open_terminal(&self, realm: &str) -> Result<BoxStream> {
         let result = self
