@@ -150,6 +150,8 @@ fn bind_keys(cx: &mut App) {
             KeyBinding::new("ctrl-shift-tab", PreviousTab, app),
             KeyBinding::new("ctrl-shift-left", MoveTabLeft, app),
             KeyBinding::new("ctrl-shift-right", MoveTabRight, app),
+            KeyBinding::new("ctrl-shift-pageup", MoveTabLeft, app),
+            KeyBinding::new("ctrl-shift-pagedown", MoveTabRight, app),
             // The later bindings of an action are the ones menus show.
             KeyBinding::new("ctrl-insert", Copy, Some("Terminal")),
             KeyBinding::new("shift-insert", Paste, Some("Terminal")),
