@@ -27,7 +27,7 @@ use tokio::sync::mpsc;
 use crate::daemon::Machine;
 use crate::keys::KeyEncoder;
 use crate::mouse::{self, MouseEncoder};
-use crate::selection::{self, GridPosition, Link, Selector, UNIT};
+use crate::selection::{self, Autoscroll, GridPosition, Link, Selector, UNIT};
 use crate::session::{self, Command, Event};
 use crate::settings::Settings;
 use crate::settings_view::OpenSettings;
@@ -63,8 +63,15 @@ const SCROLLBAR_WIDTH: Pixels = px(6.);
 const SCROLLBAR_MIN_THUMB: Pixels = px(48.);
 /// The lines a notch of the mouse wheel scrolls, as GPUI has it.
 const WHEEL_LINES: f32 = 3.;
-/// How often a selection dragged past the top or bottom scrolls a row.
-const AUTOSCROLL_INTERVAL: Duration = Duration::from_millis(50);
+/// How often a selection dragged past the top or bottom scrolls, about once a frame.
+const AUTOSCROLL_INTERVAL: Duration = Duration::from_millis(16);
+/// The rows a second such a selection scrolls: at least the first, and more as the mouse nears the
+/// window's edge, by the second at the edge; as many again for each second it's held there; at
+/// most the last. It's measured to the window's edge, as there's more room above the grid than
+/// below it.
+const AUTOSCROLL_MIN_SPEED: f32 = 10.;
+const AUTOSCROLL_EDGE_SPEED: f32 = 100.;
+const AUTOSCROLL_MAX_SPEED: f32 = 600.;
 
 fn font_size(cx: &App) -> Pixels {
     px(Settings::get(cx).font_size)
@@ -717,7 +724,13 @@ impl TerminalView {
         cx.notify();
     }
 
-    fn mouse_move(&mut self, position: Point<Pixels>, modifiers: Modifiers, cx: &mut Context<Self>) {
+    fn mouse_move(
+        &mut self,
+        position: Point<Pixels>,
+        modifiers: Modifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(button) = self.reported {
             self.report(Action::Motion, mouse::button(button), position, modifiers);
             return;
@@ -735,12 +748,16 @@ impl TerminalView {
             return;
         };
         let _ = self.selector.drag(&self.term, at);
-        if !self.autoscrolling && self.selector.autoscrolls(&self.term) {
+        if !self.autoscrolling && self.selector.autoscroll(&self.term) != Autoscroll::None {
             self.autoscrolling = true;
-            self.autoscroll = cx.spawn(async move |this, cx| {
+            let since = Instant::now();
+            self.autoscroll = cx.spawn_in(window, async move |this, cx| {
+                // The part of a row it has yet to scroll.
+                let mut owed = 0.;
                 loop {
                     cx.background_executor().timer(AUTOSCROLL_INTERVAL).await;
-                    if !matches!(this.update(cx, |view, cx| view.autoscroll(cx)), Ok(true)) {
+                    let going = this.update_in(cx, |view, window, cx| view.autoscroll(since, &mut owed, window, cx));
+                    if !matches!(going, Ok(true)) {
                         break;
                     }
                 }
@@ -749,16 +766,35 @@ impl TerminalView {
         cx.notify();
     }
 
-    /// Scrolls a row the way the selection is dragged, while it's past the top or bottom; returns
-    /// whether it goes on.
-    fn autoscroll(&mut self, cx: &mut Context<Self>) -> bool {
-        let at = self.grid_position(self.mouse);
-        self.autoscrolling = self.selecting && self.selector.autoscrolls(&self.term);
-        if let Some(at) = at.filter(|_| self.autoscrolling) {
-            let _ = self.selector.tick(&self.term, at);
+    /// Scrolls the way the selection is dragged, while it's past the top or bottom, the faster the
+    /// further past and the longer it's held there; returns whether it goes on.
+    fn autoscroll(&mut self, since: Instant, owed: &mut f32, window: &Window, cx: &mut Context<Self>) -> bool {
+        let direction = self.selector.autoscroll(&self.term);
+        self.autoscrolling = self.selecting && direction != Autoscroll::None;
+        let (true, Some(at), Some(cell), Ok(rows)) = (
+            self.autoscrolling,
+            self.grid_position(self.mouse),
+            self.cell,
+            self.term.rows(),
+        ) else {
+            return self.autoscrolling;
+        };
+        let top = self.grid.top();
+        let bottom = top + cell.height * f32::from(rows);
+        let (past, room) = match direction {
+            Autoscroll::Up => (top - self.mouse.y, top),
+            _ => (self.mouse.y - bottom, window.viewport_size().height - bottom),
+        };
+        let nearness = past.max(px(0.)) / room.max(cell.height);
+        let speed = (AUTOSCROLL_MIN_SPEED + AUTOSCROLL_EDGE_SPEED * nearness) * (1. + since.elapsed().as_secs_f32());
+        *owed += speed.min(AUTOSCROLL_MAX_SPEED) * AUTOSCROLL_INTERVAL.as_secs_f32();
+        let rows = owed.floor();
+        *owed -= rows;
+        if rows > 0. {
+            let _ = self.selector.tick(&self.term, at, rows as u32);
             cx.notify();
         }
-        self.autoscrolling
+        true
     }
 
     /// Ends selecting, and on Linux offers what's selected for a middle click to paste.
@@ -1291,9 +1327,11 @@ fn handle_mouse(hitbox: Hitbox, view: &Entity<TerminalView>, window: &mut Window
         cx.stop_propagation();
     });
     let moved = view.clone();
-    window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
         if phase.bubble() {
-            moved.update(cx, |view, cx| view.mouse_move(event.position, event.modifiers, cx));
+            moved.update(cx, |view, cx| {
+                view.mouse_move(event.position, event.modifiers, window, cx)
+            });
         }
     });
     let released = view.clone();

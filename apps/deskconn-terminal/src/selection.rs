@@ -5,9 +5,8 @@ use std::time::{Duration, Instant};
 
 use ghostty_vt::Terminal;
 use ghostty_vt::error::Result;
-use ghostty_vt::selection::gesture::{
-    Autoscroll, AutoscrollTickEvent, DragEvent, Geometry, Gesture, PressEvent, ReleaseEvent,
-};
+pub use ghostty_vt::selection::gesture::Autoscroll;
+use ghostty_vt::selection::gesture::{AutoscrollTickEvent, DragEvent, Geometry, Gesture, PressEvent, ReleaseEvent};
 use ghostty_vt::selection::{FormatOptions, SelectWordOptions};
 use ghostty_vt::terminal::{Point, PointCoordinate, PointSpace};
 
@@ -79,17 +78,20 @@ impl Selector {
         self.release.apply(&mut self.gesture, term, grid_ref)
     }
 
-    /// Whether a drag past the top or bottom of the grid has the view to scroll.
-    pub fn autoscrolls(&self, term: &Terminal) -> bool {
-        self.gesture
-            .autoscroll(term)
-            .is_ok_and(|direction| direction != Autoscroll::None)
+    /// The way a drag past the top or bottom of the grid has the view scroll, if it does.
+    pub fn autoscroll(&self, term: &Terminal) -> Autoscroll {
+        self.gesture.autoscroll(term).unwrap_or(Autoscroll::None)
     }
 
-    /// Scrolls a row the way the drag goes, selecting to at.
-    pub fn tick(&mut self, term: &Terminal, at: GridPosition) -> Result<()> {
+    /// Scrolls rows the way the drag goes, selecting to at.
+    pub fn tick(&mut self, term: &Terminal, at: GridPosition, rows: u32) -> Result<()> {
         self.tick.set_position(at.x, at.y)?;
-        if let Some(selection) = self.tick.apply(&mut self.gesture, term, at.cell, geometry(term)?)? {
+        let geometry = geometry(term)?;
+        let mut last = None;
+        for _ in 0..rows {
+            last = self.tick.apply(&mut self.gesture, term, at.cell, geometry)?.or(last);
+        }
+        if let Some(selection) = last {
             term.set_selection(Some(&selection))?;
         }
         Ok(())
