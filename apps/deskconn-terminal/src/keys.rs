@@ -172,7 +172,14 @@ mod tests {
         let mut terminal = Terminal::new(Options::default()).unwrap();
         assert_eq!(esc(&terminal, "a"), b"a");
         assert_eq!(esc(&terminal, "ctrl-c"), b"\x03");
-        assert_eq!(esc(&terminal, "alt-b"), b"\x1bb");
+        // On macOS, Option types the character it makes rather than acting as Alt, as in Ghostty.
+        if cfg!(target_os = "macos") {
+            let mut keystroke = Keystroke::parse("alt-b").unwrap();
+            keystroke.key_char = Some("∫".into());
+            assert_eq!(KeyEncoder::new().unwrap().encode(&keystroke, &terminal), "∫".as_bytes());
+        } else {
+            assert_eq!(esc(&terminal, "alt-b"), b"\x1bb");
+        }
         assert_eq!(esc(&terminal, "enter"), b"\r");
         assert_eq!(esc(&terminal, "backspace"), b"\x7f");
         assert_eq!(esc(&terminal, "up"), b"\x1b[A");

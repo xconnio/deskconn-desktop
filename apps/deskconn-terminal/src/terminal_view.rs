@@ -91,6 +91,7 @@ pub struct Closed;
 
 pub struct TerminalView {
     pub machine: Machine,
+    dir: PathBuf,
     term: Terminal,
     render: RenderState,
     rows: RowIterator,
@@ -133,6 +134,11 @@ pub struct TerminalView {
     /// The link under the mouse, while the key to open it is held.
     link: Option<Link>,
     menu: Option<ContextMenu>,
+    /// The error when the session couldn't be started, with Retry and Close.
+    start_failed: Option<String>,
+    /// Whether a retried session is starting: input is dropped until it's heard from, so that
+    /// a repeated Enter isn't typed into the new shell.
+    retrying: bool,
     /// The settings the terminal has taken in, to take in those that change.
     theme: Theme,
     scrollback_lines: usize,
@@ -174,29 +180,13 @@ impl TerminalView {
         term.set_size_reports(true);
         term.set_default_cursor_blink(Some(true))?;
 
-        let (commands, rx) = mpsc::unbounded_channel();
-        let (tx, mut events) = mpsc::unbounded_channel();
-        let session = crate::runtime().spawn(session::run(dir, machine.realm.clone(), cols, rows, rx, tx));
-        cx.spawn(async move |this, cx| {
-            while let Some(event) = events.recv().await {
-                // Take in what's arrived since in one go, and draw once.
-                let mut batch = vec![event];
-                while let Ok(event) = events.try_recv() {
-                    batch.push(event);
-                }
-                if this.update(cx, |view, cx| view.handle(batch, cx)).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
-
         let focus = cx.focus_handle();
         cx.on_focus(&focus, window, Self::restart_blink).detach();
         cx.observe_global::<Settings>(Self::settings_changed).detach();
 
-        Ok(Self {
+        let mut this = Self {
             machine,
+            dir,
             term,
             render: RenderState::new()?,
             rows: RowIterator::new()?,
@@ -204,8 +194,8 @@ impl TerminalView {
             keys: KeyEncoder::new()?,
             mouse_encoder: MouseEncoder::new()?,
             reported: None,
-            commands,
-            session: Some(session),
+            commands: mpsc::unbounded_channel::<Command>().0,
+            session: None,
             focus,
             title: None,
             cell: None,
@@ -225,9 +215,48 @@ impl TerminalView {
             grid: Bounds::default(),
             link: None,
             menu: None,
+            start_failed: None,
+            retrying: false,
             theme: settings.theme,
             scrollback_lines: settings.scrollback_lines,
+        };
+        this.spawn_session(cx);
+        Ok(this)
+    }
+
+    /// Starts the session on the machine, and takes in its events as they come.
+    fn spawn_session(&mut self, cx: &mut Context<Self>) {
+        let cols = self.term.cols().unwrap_or(80);
+        let rows = self.term.rows().unwrap_or(24);
+        let (commands, rx) = mpsc::unbounded_channel();
+        let (tx, mut events) = mpsc::unbounded_channel();
+        self.commands = commands;
+        let dir = self.dir.clone();
+        let realm = self.machine.realm.clone();
+        self.session = Some(crate::runtime().spawn(session::run(dir, realm, cols, rows, rx, tx)));
+        cx.spawn(async move |this, cx| {
+            while let Some(event) = events.recv().await {
+                // Take in what's arrived since in one go, and draw once.
+                let mut batch = vec![event];
+                while let Ok(event) = events.try_recv() {
+                    batch.push(event);
+                }
+                if this.update(cx, |view, cx| view.handle(batch, cx)).is_err() {
+                    break;
+                }
+            }
         })
+        .detach();
+    }
+
+    /// Tries to start the session again, after it couldn't be started.
+    fn retry(&mut self, cx: &mut Context<Self>) {
+        self.start_failed = None;
+        self.retrying = true;
+        self.term.reset();
+        self.shaped.clear();
+        self.spawn_session(cx);
+        cx.notify();
     }
 
     /// Closes the right-click menu, if it's open.
@@ -291,6 +320,7 @@ impl TerminalView {
     }
 
     fn handle(&mut self, events: Vec<Event>, cx: &mut Context<Self>) {
+        self.retrying = false;
         for event in events {
             match event {
                 Event::Output(data) => self.term.vt_write(&data),
@@ -307,6 +337,11 @@ impl TerminalView {
                     return;
                 }
                 Event::Displaced => self.notice("This session was opened elsewhere."),
+                Event::StartFailed(message) => {
+                    self.notice(&message);
+                    self.notice("Press Enter to retry, or Esc to close.");
+                    self.start_failed = Some(message);
+                }
                 Event::Failed(message) => self.notice(&message),
             }
         }
@@ -341,7 +376,12 @@ impl TerminalView {
         }
     }
 
+    /// Sends input to the session: keys, pastes and mouse reports. While a retried session is
+    /// starting, it's dropped, so that none of it is typed into the new shell.
     fn send(&self, data: Vec<u8>) {
+        if self.retrying {
+            return;
+        }
         let _ = self.commands.send(Command::Input(data));
     }
 
@@ -352,6 +392,26 @@ impl TerminalView {
                 cx.stop_propagation();
                 return;
             }
+        }
+        // Only Enter and Esc themselves answer the prompt: with a modifier, they're another key.
+        let m = &event.keystroke.modifiers;
+        let plain = !(m.shift || m.control || m.alt || m.platform);
+        if self.start_failed.is_some() {
+            match event.keystroke.key.as_str() {
+                "enter" if plain => self.retry(cx),
+                "escape" if plain => cx.emit(Closed),
+                _ => {}
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if self.retrying {
+            // Esc still closes the tab, as it did before the retry, which ends the session starting.
+            if plain && event.keystroke.key == "escape" {
+                cx.emit(Closed);
+            }
+            cx.stop_propagation();
+            return;
         }
         let bytes = self.keys.encode(&event.keystroke, &self.term);
         if !bytes.is_empty() {

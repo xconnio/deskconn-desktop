@@ -23,6 +23,8 @@ const SETUP_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long a lost connection is tried again.
 const RECONNECT_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const RETRY_MAX: Duration = Duration::from_secs(5);
+/// How long a create given up on is still waited for, to end the session it may yet start.
+const ABANDONED_CREATE_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 /// How long an attachment over the Hub first waits to check for a direct path, and the
 /// longest it waits between checks.
 const DIRECT_CHECK_MIN: Duration = Duration::from_secs(1);
@@ -48,7 +50,9 @@ pub enum Event {
     Exited(i32),
     /// Another client took the session over.
     Displaced,
-    /// The session couldn't be started, or its connection restored.
+    /// The session couldn't be started: the machine is offline or the daemon couldn't reach it.
+    StartFailed(String),
+    /// An established session's connection couldn't be restored.
     Failed(String),
 }
 
@@ -63,8 +67,14 @@ pub enum Command {
     Terminate,
 }
 
+/// Why a session's run ended in an error: before it started, or after it did.
+enum Failure {
+    Start(anyhow::Error),
+    Runtime(anyhow::Error),
+}
+
 /// Runs a new session on the machine of realm until it ends, taking the tab's commands and
-/// sending it events. Its last event is Exited, Displaced or Failed.
+/// sending it events. Its last event is Exited, Displaced, StartFailed or Failed.
 pub async fn run(
     dir: PathBuf,
     realm: String,
@@ -85,7 +95,12 @@ pub async fn run(
         Ok(end) => {
             let _ = events.send(end);
         }
-        Err(err) => {
+        Err(Failure::Start(err)) => {
+            // Nothing is left running on the machine: the tab may start another session.
+            session.terminate().await;
+            let _ = events.send(Event::StartFailed(format!("{err:#}")));
+        }
+        Err(Failure::Runtime(err)) => {
             let _ = events.send(Event::Failed(format!("{err:#}")));
             // The session may still run on the machine: it's ended once the tab is closed.
             while let Some(command) = commands.recv().await {
@@ -125,12 +140,12 @@ impl Session {
         &mut self,
         commands: &mut mpsc::UnboundedReceiver<Command>,
         events: &mpsc::UnboundedSender<Event>,
-    ) -> Result<Event> {
+    ) -> Result<Event, Failure> {
         let create = ControlMsg {
             op: protocol::OP_CREATE.into(),
             ..Default::default()
         };
-        let mut attachment = self.attach(create).await?;
+        let mut attachment = self.attach(create).await.map_err(Failure::Start)?;
         // A new session has no screen to restore; after a reconnect, the snapshot redraws it.
         let mut restore = false;
         loop {
@@ -139,7 +154,7 @@ impl Session {
                 Err(seen) => seen,
             };
             let _ = events.send(Event::Reconnecting);
-            attachment = match self.reconnect(seen, commands).await? {
+            attachment = match self.reconnect(seen, commands).await.map_err(Failure::Runtime)? {
                 Ok(attachment) => attachment,
                 Err(end) => return Ok(end),
             };
@@ -153,9 +168,27 @@ impl Session {
     async fn attach(&mut self, mut req: ControlMsg) -> Result<Attachment> {
         req.cols = self.cols;
         req.rows = self.rows;
-        let attachment = timeout(SETUP_TIMEOUT, request(&self.dir, &self.realm, &req))
-            .await
-            .map_err(|_| anyhow!("the machine didn't answer in time"))??;
+        let create = req.op == protocol::OP_CREATE;
+        let (dir, realm) = (self.dir.clone(), self.realm.clone());
+        let mut pending = tokio::spawn(async move { request(&dir, &realm, &req).await });
+        let attachment = match timeout(SETUP_TIMEOUT, &mut pending).await {
+            Ok(joined) => joined.map_err(|err| anyhow!("the request failed: {err}"))??,
+            Err(_) => {
+                if create {
+                    // The machine may still start the session: then, it's ended, so that a
+                    // retry doesn't leave it running with nothing attached.
+                    let (dir, realm) = (self.dir.clone(), self.realm.clone());
+                    tokio::spawn(async move {
+                        if let Ok(Ok(Ok(attachment))) = timeout(ABANDONED_CREATE_TIMEOUT, pending).await {
+                            terminate(&dir, &realm, &attachment.reply.session).await;
+                        }
+                    });
+                } else {
+                    pending.abort();
+                }
+                bail!("the machine didn't answer in time");
+            }
+        };
         self.id.clone_from(&attachment.reply.session);
         self.token.clone_from(&attachment.reply.token);
         Ok(attachment)
@@ -331,19 +364,24 @@ impl Session {
 
     /// Ends the session and its processes, if the machine can be reached.
     async fn terminate(&self) {
-        if self.id.is_empty() {
-            return;
-        }
-        let req = ControlMsg {
-            op: protocol::OP_TERMINATE.into(),
-            session: self.id.clone(),
-            ..Default::default()
-        };
-        match timeout(SETUP_TIMEOUT, request(&self.dir, &self.realm, &req)).await {
-            Ok(Ok(_)) => {}
-            Ok(Err(err)) => log(&format!("could not end session {}: {err:#}", self.id)),
-            Err(_) => log(&format!("could not end session {}: the machine didn't answer", self.id)),
-        }
+        terminate(&self.dir, &self.realm, &self.id).await;
+    }
+}
+
+/// Ends session id on realm's machine and its processes, if the machine can be reached.
+async fn terminate(dir: &std::path::Path, realm: &str, id: &str) {
+    if id.is_empty() {
+        return;
+    }
+    let req = ControlMsg {
+        op: protocol::OP_TERMINATE.into(),
+        session: id.to_owned(),
+        ..Default::default()
+    };
+    match timeout(SETUP_TIMEOUT, request(dir, realm, &req)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(err)) => log(&format!("could not end session {id}: {err:#}")),
+        Err(_) => log(&format!("could not end session {id}: the machine didn't answer")),
     }
 }
 

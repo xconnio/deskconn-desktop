@@ -114,7 +114,11 @@ impl TerminalApp {
         let dir = self.dir.clone();
         let view = cx.new(|cx| TerminalView::new(machine, dir, window, cx).expect("libghostty-vt is out of memory"));
         cx.subscribe_in(&view, window, |this, view, _: &Closed, window, cx| {
-            this.remove(view, window, cx)
+            // A tab can close itself while a retried session is still starting: it's closed as
+            // any tab is, which ends that session.
+            if let Some(index) = this.tabs.iter().position(|tab| tab == view) {
+                this.close(index, window, cx);
+            }
         })
         .detach();
         // The tab shows the title the shell sets.

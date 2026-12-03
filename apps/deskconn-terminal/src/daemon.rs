@@ -138,10 +138,32 @@ impl Daemon {
     }
 }
 
-/// An error's URI, with its message when it has one.
+/// An error's message when it has one, else its URI.
 fn describe(uri: &str, args: Option<&[Value]>) -> String {
     match args.and_then(|args| args.first()) {
-        Some(Value::Str(message)) => format!("{message} ({uri})"),
+        Some(Value::Str(message)) => message.clone(),
         _ => uri.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn describes_the_message_without_its_uri() {
+        let args = vec![Value::Str("the machine is offline".to_owned())];
+        assert_eq!(
+            describe("wamp.error.operation_failed", Some(&args)),
+            "the machine is offline"
+        );
+    }
+
+    #[test]
+    fn describes_the_uri_without_a_message() {
+        assert_eq!(
+            describe("wamp.error.operation_failed", None),
+            "wamp.error.operation_failed"
+        );
     }
 }
