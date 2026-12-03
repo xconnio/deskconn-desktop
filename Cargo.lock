@@ -6735,9 +6735,9 @@ dependencies = [
 
 [[package]]
 name = "wampproto"
-version = "0.6.8"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d0557a281722583a17e328e6bc6e78fdabbf5c635ddc44159954dc4676c3470e"
+checksum = "37e45a9c3e9197d079ce790b8567e2db124713c41244a151028e88385f701cbf"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -7687,9 +7687,9 @@ dependencies = [
 
 [[package]]
 name = "xconn"
-version = "0.6.8"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d4a8e12bc79274aac338e788d164300d38ac13090d091529ab1949d35be2892"
+checksum = "ec2bdd4dcb5e9767977e2726a5954f59e090a846da908fa7370ebb557382144f"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -7708,9 +7708,9 @@ dependencies = [
 
 [[package]]
 name = "xconn-crypto"
-version = "0.6.8"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a08b42eeb9f10aaa52b57bd76117046452623529d13517ce590fd6ca655d3046"
+checksum = "ae3153797715d7df51a50bf2ea099b7cd4bbff474176ced6228656f275a1e44d"
 dependencies = [
  "chacha20poly1305",
  "getrandom 0.2.17",

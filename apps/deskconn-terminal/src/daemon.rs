@@ -103,7 +103,6 @@ impl Daemon {
             .call(PROXY_STREAM)
             .arg(realm)
             .arg("")
-            .execute()
             .await
             .map_err(|e| anyhow!("check the path to the machine: {}", e.message))?;
         if let Some(error) = result.error {
@@ -122,7 +121,6 @@ impl Daemon {
             .call(PROXY_STREAM)
             .arg(realm)
             .arg(TERMINAL_STREAM)
-            .execute()
             .await
             .map_err(|e| anyhow!("open terminal: {}", e.message))?;
         if let Some(error) = result.error {

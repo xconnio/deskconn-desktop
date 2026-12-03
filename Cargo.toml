@@ -25,8 +25,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml_ng = "0.10"
 tokio = { version = "1", features = ["io-util", "rt-multi-thread", "sync", "time", "macros"] }
-xconn = { version = "0.6.8", default-features = false, features = ["async", "yamux", "rpc-streams"] }
-xconn-crypto = "0.6.8"
+xconn = { version = "0.7.0", default-features = false, features = ["async", "yamux", "rpc-streams"] }
+xconn-crypto = "0.7.0"
 zeroize = "1"
 
 # zed-async-tar (through GPUI) needs xattr 0.2, which no longer builds with current libc.
