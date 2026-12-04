@@ -13,10 +13,7 @@ description: |
   bar. Each tab is a persistent session on its machine: a lost connection
   is restored without losing the shell.
 
-  It needs the desk CLI, signed in, with its daemon running. Let the snap
-  reach the CLI's configuration and daemon with:
-
-    sudo snap connect deskconn-desktop:deskconn
+  It needs the desk CLI, signed in, with its daemon running.
 license: MIT
 icon: icon.png
 grade: stable
@@ -26,7 +23,7 @@ compression: lzo
 plugs:
   # The desk CLI's configuration, read, and its daemon's socket, in ~/.deskconn. Connecting to
   # the socket takes writing to it; nothing else there is written. As asked of the store.
-  deskconn:
+  dot-deskconn:
     interface: personal-files
     read:
       - $HOME/.deskconn
@@ -40,7 +37,7 @@ apps:
     extensions:
       - gnome
     plugs:
-      - deskconn
+      - dot-deskconn
       - network
 
 parts:

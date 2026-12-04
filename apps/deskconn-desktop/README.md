@@ -21,7 +21,7 @@ running, and snapcraft packs that build, in `snap-build/deskconn-desktop`. The
 [Makefile](../../Makefile) says why.
 
 Like DeskConn Terminal's, the snap needs access to the `desk` CLI's configuration and daemon in
-`~/.deskconn`, given with `sudo snap connect deskconn-desktop:deskconn`. Its settings are its own,
+`~/.deskconn`, given with `sudo snap connect deskconn-desktop:dot-deskconn`. Its settings are its own,
 apart from those of DeskConn Terminal's snap.
 
 It's released with DeskConn Terminal, at the same version: see the [README](../../README.md).
