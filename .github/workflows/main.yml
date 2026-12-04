@@ -139,7 +139,7 @@ jobs:
             SNAP_VERSION="${release_version:-}" \
             SNAPCRAFT="sudo snapcraft" SNAPCRAFT_ARGS=--destructive-mode
 
-      # Not part of a GitHub release: the snaps are only for trying out, from the run.
+      # Not part of a GitHub release. On main, the store job publishes them from here.
       - uses: actions/upload-artifact@v4
         with:
           name: snaps
@@ -218,3 +218,46 @@ jobs:
           sha256sum * > SHA256SUMS
           gh release create "v$VERSION" * --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "DeskConn v$VERSION" --generate-notes
+
+  # Each push to main goes to the store's edge and stable channels, once the release job is done:
+  # a version's snaps aren't published unless the whole of it is released, and the store failing
+  # doesn't hold the release up. Runs on main aren't cancelled, so one whose commit is no longer
+  # main's latest doesn't publish: a newer run will, and its snaps mustn't be replaced by these
+  # older ones.
+  store:
+    name: Snap Store
+    if: github.event_name == 'push'
+    needs: [snaps, release]
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Check for a newer commit on main
+        id: latest
+        run: |
+          head=$(git ls-remote --exit-code "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/main | cut -f 1)
+          [ -n "$head" ] || { echo "Couldn't find main's latest commit" >&2; exit 1; }
+          if [ "$head" = "$GITHUB_SHA" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "main is now at $head, whose run publishes its snaps instead"
+          fi
+
+      - if: steps.latest.outputs.publish
+        uses: actions/download-artifact@v4
+        with:
+          name: snaps
+
+      - name: Install snapcraft
+        if: steps.latest.outputs.publish
+        run: sudo snap install snapcraft --classic
+
+      - name: Publish the snaps
+        if: steps.latest.outputs.publish
+        env:
+          SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
+        run: |
+          [ -n "$SNAPCRAFT_STORE_CREDENTIALS" ] || {
+            echo "No SNAPCRAFT_STORE_CREDENTIALS secret, which is needed to publish the snaps" >&2; exit 1
+          }
+          for snap in *.snap; do
+            snapcraft upload --release=edge,stable "$snap"
+          done
