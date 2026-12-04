@@ -48,9 +48,6 @@ parts:
       - libxcb1
       - libxkbcommon0
       - libxkbcommon-x11-0
-      # Loaded as it runs, for Wayland and the GPU. The GPU's drivers are the GNOME
-      # extension's.
+      # Loaded for Wayland. The GNOME extension's Mesa content snap provides EGL and Vulkan.
       - libwayland-client0
       - libwayland-egl1
-      - libegl1
-      - libvulkan1
