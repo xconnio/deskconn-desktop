@@ -518,7 +518,7 @@ impl TerminalApp {
         )
     }
 
-    /// What the window shows without tabs: the machines to open one on, or why there are none.
+    /// What the window shows without tabs: the machines to open one on, or why they can't be listed.
     fn render_machines(&self, cx: &mut Context<Self>) -> AnyElement {
         let page = div()
             .track_focus(&self.focus)
@@ -533,15 +533,6 @@ impl TerminalApp {
         if let Some(error) = &self.error {
             return page
                 .child(div().text_color(theme::error()).child(error.clone()))
-                .into_any_element();
-        }
-        if self.machines.is_empty() {
-            return page
-                .child(
-                    div()
-                        .text_color(theme::muted())
-                        .child("No machines yet. Sign in with `desk auth login`."),
-                )
                 .into_any_element();
         }
         page.child(div().text_xl().mb_2().child("Your machines"))
