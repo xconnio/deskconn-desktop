@@ -43,7 +43,54 @@ pub fn config_dir() -> Result<PathBuf> {
     Ok(home.join(".deskconn"))
 }
 
-/// The machines the CLI lists, as `desk ls` last saved them, with this machine first.
+/// The realm the daemon serves this machine itself by, attached or not, signed in or not: in
+/// process, with no connection out.
+const THIS_MACHINE_REALM: &str = "this-machine.deskconn";
+/// What this machine is called when even its hostname can't be read.
+const THIS_MACHINE_LABEL: &str = "This machine";
+
+/// What this machine is called while the account's machines aren't listed: user@host, as a
+/// shell's prompt shows it.
+fn this_machine_label() -> String {
+    prompt_label(
+        std::env::var("USER").or_else(|_| std::env::var("LOGNAME")).ok(),
+        hostname(),
+    )
+}
+
+/// user@host, host only up to its first dot, as a shell's prompt shows it; whatever of it there
+/// is.
+fn prompt_label(user: Option<String>, host: Option<String>) -> String {
+    let user = user.filter(|user| !user.is_empty());
+    let host = host
+        .as_deref()
+        .map(|host| host.trim().split('.').next().unwrap_or_default().to_owned())
+        .filter(|host| !host.is_empty());
+    match (user, host) {
+        (Some(user), Some(host)) => format!("{user}@{host}"),
+        (None, Some(host)) => host,
+        _ => THIS_MACHINE_LABEL.to_owned(),
+    }
+}
+
+/// This machine's hostname. Linux has it in /proc, which a snap can read too.
+#[cfg(target_os = "linux")]
+fn hostname() -> Option<String> {
+    std::fs::read_to_string("/proc/sys/kernel/hostname").ok()
+}
+
+/// This machine's hostname, as the system's hostname command says.
+#[cfg(not(target_os = "linux"))]
+fn hostname() -> Option<String> {
+    let output = std::process::Command::new("hostname").output().ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// The machines the CLI lists, as `desk ls` last saved them, with this machine first: it's
+/// always there, as the daemon serves it without the account.
 pub fn machines(dir: &Path) -> Result<Vec<Machine>> {
     #[derive(Deserialize)]
     struct Config {
@@ -53,26 +100,43 @@ pub fn machines(dir: &Path) -> Result<Vec<Machine>> {
     #[derive(Deserialize)]
     struct Credentials {
         authid: String,
+        realm: String,
     }
 
     let path = dir.join("config.yml");
     // None yet, until `desk ls` lists them.
-    let data = match std::fs::read_to_string(&path) {
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        data => data.with_context(|| format!("read {}", path.display()))?,
+    let mut machines: Vec<Machine> = match std::fs::read_to_string(&path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        data => {
+            let data = data.with_context(|| format!("read {}", path.display()))?;
+            let config: Config = serde_yaml_ng::from_str(&data).with_context(|| format!("read {}", path.display()))?;
+            config.machines.into_iter().filter(|m| !m.realm.is_empty()).collect()
+        }
     };
-    let config: Config = serde_yaml_ng::from_str(&data).with_context(|| format!("read {}", path.display()))?;
-    let mut machines: Vec<_> = config.machines.into_iter().filter(|m| !m.realm.is_empty()).collect();
     // This machine's own credentials, if it's attached.
     let own = std::fs::read_to_string(dir.join("credentials.json"))
         .ok()
-        .and_then(|data| serde_json::from_str::<Credentials>(&data).ok());
-    if let Some(own) = own
-        && let Some(i) = machines.iter().position(|m| m.authid == own.authid)
-    {
-        let machine = machines.remove(i);
-        machines.insert(0, machine);
-    }
+        .and_then(|data| serde_json::from_str::<Credentials>(&data).ok())
+        .filter(|own| !own.realm.is_empty());
+    let this = match own {
+        Some(own) => match machines.iter().position(|m| m.authid == own.authid) {
+            Some(i) => machines.remove(i),
+            // Signed out, the account's machines aren't listed: it's still this one.
+            None => Machine {
+                name: this_machine_label(),
+                authid: own.authid,
+                realm: own.realm,
+                alias: String::new(),
+            },
+        },
+        None => Machine {
+            authid: String::new(),
+            name: this_machine_label(),
+            realm: THIS_MACHINE_REALM.to_owned(),
+            alias: String::new(),
+        },
+    };
+    machines.insert(0, this);
     Ok(machines)
 }
 
@@ -165,5 +229,76 @@ mod tests {
             describe("wamp.error.operation_failed", None),
             "wamp.error.operation_failed"
         );
+    }
+
+    /// A config directory of its own, removed after.
+    struct Dir(PathBuf);
+
+    impl Dir {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("deskconn-terminal-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn write(&self, file: &str, data: &str) {
+            std::fs::write(self.0.join(file), data).unwrap();
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn realms(machines: &[Machine]) -> Vec<&str> {
+        machines.iter().map(|m| m.realm.as_str()).collect()
+    }
+
+    #[test]
+    fn this_machine_without_anything() {
+        let dir = Dir::new("bare");
+        let machines = machines(&dir.0).unwrap();
+        assert_eq!(realms(&machines), [THIS_MACHINE_REALM]);
+        assert_eq!(machines[0].label(), this_machine_label());
+    }
+
+    #[test]
+    fn labels_this_machine_as_a_prompt_does() {
+        let some = |s: &str| Some(s.to_owned());
+        assert_eq!(
+            prompt_label(some("muzzammil"), some("office-pc\n")),
+            "muzzammil@office-pc"
+        );
+        assert_eq!(prompt_label(some("me"), some("mac.local")), "me@mac");
+        assert_eq!(prompt_label(None, some("office-pc")), "office-pc");
+        assert_eq!(prompt_label(some("me"), None), THIS_MACHINE_LABEL);
+        assert_eq!(prompt_label(some(""), some("")), THIS_MACHINE_LABEL);
+    }
+
+    #[test]
+    fn this_machine_attached_signed_out() {
+        let dir = Dir::new("signed-out");
+        dir.write("config.yml", "machines: []\n");
+        dir.write("credentials.json", r#"{"realm":"realm-1","authid":"machine-1"}"#);
+        let machines = machines(&dir.0).unwrap();
+        assert_eq!(realms(&machines), ["realm-1"]);
+        assert_eq!(machines[0].label(), this_machine_label());
+    }
+
+    #[test]
+    fn this_machine_first_of_the_account() {
+        let dir = Dir::new("signed-in");
+        dir.write(
+            "config.yml",
+            "machines:\n  - {authid: machine-2, name: fedora, realm: realm-2}\n  \
+             - {authid: machine-1, name: office-pc, realm: realm-1, alias: office}\n",
+        );
+        dir.write("credentials.json", r#"{"realm":"realm-1","authid":"machine-1"}"#);
+        let machines = machines(&dir.0).unwrap();
+        assert_eq!(realms(&machines), ["realm-1", "realm-2"]);
+        assert_eq!(machines[0].label(), "office");
     }
 }

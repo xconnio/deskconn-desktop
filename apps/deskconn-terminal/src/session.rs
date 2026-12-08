@@ -468,7 +468,7 @@ fn log(message: &str) {
 mod tests {
     use super::*;
 
-    /// Runs a command in a new session on this machine. Needs a running, attached daemon.
+    /// Runs a command in a new session on this machine. Needs a running daemon.
     #[tokio::test]
     #[ignore = "needs a running deskconn daemon"]
     async fn runs_a_command() {

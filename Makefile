@@ -7,7 +7,7 @@ desktop:
 test:
 	cargo test --workspace
 
-# Needs a running, signed-in deskconn daemon.
+# Needs a running deskconn daemon.
 test-daemon:
 	cargo test --workspace -- --ignored
 
