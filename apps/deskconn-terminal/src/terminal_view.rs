@@ -110,6 +110,10 @@ pub struct TerminalView {
     commands: mpsc::UnboundedSender<Command>,
     /// The session's task, until it's ended.
     session: Option<tokio::task::JoinHandle<()>>,
+    /// The session's ID on the machine, once it's started.
+    pub session_id: Option<String>,
+    /// The session whose shell's directory this one starts in, if any.
+    prev_session: String,
     focus: FocusHandle,
     /// The title the shell set, if any.
     pub title: Option<String>,
@@ -167,10 +171,12 @@ impl Focusable for TerminalView {
 }
 
 impl TerminalView {
-    /// Starts a new session on machine, through the daemon of dir.
+    /// Starts a new session on machine, through the daemon of dir, in the directory of
+    /// prev_session's shell if that's set and can be found.
     pub fn new(
         machine: Machine,
         dir: PathBuf,
+        prev_session: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> ghostty_vt::error::Result<Self> {
@@ -203,6 +209,8 @@ impl TerminalView {
             reported: None,
             commands: mpsc::unbounded_channel::<Command>().0,
             session: None,
+            session_id: None,
+            prev_session,
             focus,
             title: None,
             cell: None,
@@ -240,7 +248,8 @@ impl TerminalView {
         self.commands = commands;
         let dir = self.dir.clone();
         let realm = self.machine.realm.clone();
-        self.session = Some(crate::runtime().spawn(session::run(dir, realm, cols, rows, rx, tx)));
+        let prev_session = self.prev_session.clone();
+        self.session = Some(crate::runtime().spawn(session::run(dir, realm, prev_session, cols, rows, rx, tx)));
         cx.spawn(async move |this, cx| {
             while let Some(event) = events.recv().await {
                 // Take in what's arrived since in one go, and draw once.
@@ -330,6 +339,7 @@ impl TerminalView {
         self.retrying = false;
         for event in events {
             match event {
+                Event::Started(id) => self.session_id = Some(id),
                 Event::Output(data) => self.term.vt_write(&data),
                 Event::Reconnecting => self.notice("Connection lost; reconnecting…"),
                 Event::Reconnected => {}

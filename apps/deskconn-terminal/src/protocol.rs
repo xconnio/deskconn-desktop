@@ -47,6 +47,9 @@ pub struct ControlMsg {
     pub snapshot: usize,
     #[serde(default)]
     pub history_gap: bool,
+    /// In a create, a session whose shell's directory the new one starts in.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub prev_session: String,
 }
 
 fn is_zero(n: &u16) -> bool {
