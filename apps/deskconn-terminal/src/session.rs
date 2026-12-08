@@ -35,6 +35,8 @@ const INPUT_MAX: usize = 32 * 1024;
 /// What a session tells its tab.
 #[derive(Debug)]
 pub enum Event {
+    /// The session started on the machine, with its ID.
+    Started(String),
     /// Output for the terminal.
     Output(Vec<u8>),
     /// The connection was lost, and is being restored.
@@ -74,10 +76,12 @@ enum Failure {
 }
 
 /// Runs a new session on the machine of realm until it ends, taking the tab's commands and
-/// sending it events. Its last event is Exited, Displaced, StartFailed or Failed.
+/// sending it events. It starts in the directory of prev_session's shell, if that's set and
+/// can be found. Its last event is Exited, Displaced, StartFailed or Failed.
 pub async fn run(
     dir: PathBuf,
     realm: String,
+    prev_session: String,
     cols: u16,
     rows: u16,
     mut commands: mpsc::UnboundedReceiver<Command>,
@@ -91,7 +95,7 @@ pub async fn run(
         id: String::new(),
         token: String::new(),
     };
-    match session.run(&mut commands, &events).await {
+    match session.run(prev_session, &mut commands, &events).await {
         Ok(end) => {
             let _ = events.send(end);
         }
@@ -138,14 +142,17 @@ impl Session {
     /// Runs the session until it ends, returning how.
     async fn run(
         &mut self,
+        prev_session: String,
         commands: &mut mpsc::UnboundedReceiver<Command>,
         events: &mpsc::UnboundedSender<Event>,
     ) -> Result<Event, Failure> {
         let create = ControlMsg {
             op: protocol::OP_CREATE.into(),
+            prev_session,
             ..Default::default()
         };
         let mut attachment = self.attach(create).await.map_err(Failure::Start)?;
+        let _ = events.send(Event::Started(self.id.clone()));
         // A new session has no screen to restore; after a reconnect, the snapshot redraws it.
         let mut restore = false;
         loop {
@@ -476,7 +483,7 @@ mod tests {
         let machine = crate::daemon::machines(&dir).unwrap().remove(0);
         let (commands, rx) = mpsc::unbounded_channel();
         let (tx, mut events) = mpsc::unbounded_channel();
-        tokio::spawn(run(dir, machine.realm, 80, 24, rx, tx));
+        tokio::spawn(run(dir, machine.realm, String::new(), 80, 24, rx, tx));
         commands
             .send(Command::Input(b"echo deskconn-$((6*7)); exit 3\r".to_vec()))
             .unwrap();
@@ -485,7 +492,7 @@ mod tests {
         let end = loop {
             match timeout(Duration::from_secs(30), events.recv()).await.unwrap().unwrap() {
                 Event::Output(data) => output.extend(data),
-                Event::Reconnecting | Event::Reconnected => {}
+                Event::Started(_) | Event::Reconnecting | Event::Reconnected => {}
                 end => break end,
             }
         };

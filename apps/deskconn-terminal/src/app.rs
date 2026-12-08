@@ -110,9 +110,19 @@ impl TerminalApp {
         }
     }
 
+    /// Opens a tab on machine after the one you're on, in its shell's directory if it's on
+    /// the same machine.
     fn open(&mut self, machine: Machine, window: &mut Window, cx: &mut Context<Self>) {
         let dir = self.dir.clone();
-        let view = cx.new(|cx| TerminalView::new(machine, dir, window, cx).expect("libghostty-vt is out of memory"));
+        let prev_session = self
+            .tabs
+            .get(self.active)
+            .filter(|tab| tab.read(cx).machine.realm == machine.realm)
+            .and_then(|tab| tab.read(cx).session_id.clone())
+            .unwrap_or_default();
+        let view = cx.new(|cx| {
+            TerminalView::new(machine, dir, prev_session, window, cx).expect("libghostty-vt is out of memory")
+        });
         cx.subscribe_in(&view, window, |this, view, _: &Closed, window, cx| {
             // A tab can close itself while a retried session is still starting: it's closed as
             // any tab is, which ends that session.
