@@ -1206,7 +1206,7 @@ dependencies = [
 
 [[package]]
 name = "deskconn-desktop"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "deskconn-terminal",
  "deskconn-ui",
@@ -1216,7 +1216,7 @@ dependencies = [
 
 [[package]]
 name = "deskconn-terminal"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
