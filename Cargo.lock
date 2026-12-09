@@ -1210,8 +1210,11 @@ version = "0.4.5"
 dependencies = [
  "deskconn-terminal",
  "deskconn-ui",
+ "dirs",
  "gpui",
  "gpui_platform",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

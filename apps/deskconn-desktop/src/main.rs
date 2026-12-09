@@ -1,6 +1,7 @@
 //! DeskConn Desktop: the DeskConn apps in one window, picked from a sidebar.
 
 mod desktop;
+mod state;
 
 use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions, point, prelude::*, px, size};
 
