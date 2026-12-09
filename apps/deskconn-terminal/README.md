@@ -27,6 +27,7 @@ It's built from the root of the repository: see its [README](../../README.md).
 | Ctrl+Shift+C, Ctrl+Insert              | Cmd+C                       | Copy               |
 | Ctrl+Shift+V, Shift+Insert             | Cmd+V                       | Paste              |
 | Ctrl+Shift+A                           | Cmd+A                       | Select all         |
+| Ctrl+Shift+F                           | Cmd+F                       | Find               |
 | Ctrl+Shift+L                           | Cmd+K                       | Clear              |
 | Ctrl+Shift+Alt+L                       | Cmd+Alt+K                   | Reset              |
 | Ctrl+=                                 | Cmd+=                       | Larger font        |
@@ -34,7 +35,10 @@ It's built from the root of the repository: see its [README](../../README.md).
 | Ctrl+0                                 | Cmd+0                       | Default font size  |
 
 On Linux, selected text can be pasted with a middle click. Ctrl+click (Cmd+click on macOS) opens
-a link, and a right click opens a menu to copy, paste, select all, clear, or reset.
+a link, and a right click opens the terminal menu.
+
+Find searches the current tab's screen and scrollback. Press Enter to move toward older matches,
+Shift+Enter to move toward newer matches, and Esc to close the search.
 
 Programs that use the mouse, such as Claude Code, Codex, vim, and htop, receive its clicks, drags,
 and wheel. Hold Shift to select text or open the menu instead.
