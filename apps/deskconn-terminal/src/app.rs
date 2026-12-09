@@ -132,7 +132,7 @@ impl TerminalApp {
             }
         })
         .detach();
-        // The tab shows the title the shell sets.
+        // The tab shows the shell's title and the connection path.
         cx.observe(&view, |_, _, cx| cx.notify()).detach();
         self.tabs.insert((self.active + 1).min(self.tabs.len()), view);
         self.activate((self.active + 1).min(self.tabs.len() - 1), window, cx);
@@ -403,10 +403,19 @@ impl TerminalApp {
             .tooltip({
                 let hovered_close = self.hovered_close.clone();
                 let view = view.downgrade();
-                // The label as it is, as the title can change while the tooltip shows.
+                // Read the current path and title while the tooltip is visible.
                 live_tooltip(move |cx| {
                     let hidden = hovered_close.get() == Some(id);
-                    view.read_with(cx, |view, _| tab_label(view)).ok().filter(|_| !hidden)
+                    view.read_with(cx, |view, _| {
+                        let label = tab_label(view);
+                        match view.connection {
+                            Some(true) => format!("{label} (Direct)").into(),
+                            Some(false) => format!("{label} (Routed)").into(),
+                            None => label,
+                        }
+                    })
+                    .ok()
+                    .filter(|_| !hidden)
                 })
             })
             .on_drag(
