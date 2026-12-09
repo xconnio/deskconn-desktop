@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 use xconn::Value;
-use xconn::async_::client::connect_anonymous;
-use xconn::async_::rawsocket::BoxStream;
-use xconn::async_::session::Session;
+use xconn::client::connect_anonymous;
+use xconn::rawsocket::BoxStream;
+use xconn::session::Session;
 
 const LOCAL_REALM: &str = "local.deskconn";
 const PROXY_STREAM: &str = "local.deskconn.proxy.stream";

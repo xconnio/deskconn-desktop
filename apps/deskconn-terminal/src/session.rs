@@ -11,7 +11,7 @@ use anyhow::{Result, anyhow, bail};
 use tokio::io::WriteHalf;
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep, timeout};
-use xconn::async_::rawsocket::BoxStream;
+use xconn::rawsocket::BoxStream;
 
 use crate::daemon::Daemon;
 use crate::protocol::{self, ControlMsg, Keys, Message};
