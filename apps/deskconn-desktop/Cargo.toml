@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 anyhow.workspace = true
+deskconn-review.workspace = true
 deskconn-terminal.workspace = true
 deskconn-ui.workspace = true
 gpui.workspace = true

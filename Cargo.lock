@@ -1222,6 +1222,7 @@ name = "deskconn-desktop"
 version = "0.4.5"
 dependencies = [
  "anyhow",
+ "deskconn-review",
  "deskconn-terminal",
  "deskconn-ui",
  "dirs",
@@ -1229,6 +1230,22 @@ dependencies = [
  "gpui_platform",
  "serde",
  "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "deskconn-review"
+version = "0.4.5"
+dependencies = [
+ "anyhow",
+ "deskconn-daemon",
+ "deskconn-ui",
+ "dirs",
+ "futures",
+ "gpui",
+ "serde",
+ "serde_json",
+ "similar",
  "tokio",
 ]
 
@@ -5114,6 +5131,12 @@ name = "simdutf8"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
+
+[[package]]
+name = "similar"
+version = "2.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbbb5d9659141646ae647b42fe094daf6c6192d1620870b449d9557f748b2daa"
 
 [[package]]
 name = "simplecss"
