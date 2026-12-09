@@ -24,6 +24,9 @@ pub struct Machine {
     pub realm: String,
     #[serde(default)]
     pub alias: String,
+    /// Whether this realm belongs to the machine running the local daemon.
+    #[serde(skip)]
+    pub local: bool,
 }
 
 impl Machine {
@@ -118,15 +121,16 @@ pub fn machines(dir: &Path) -> Result<Vec<Machine>> {
         .ok()
         .and_then(|data| serde_json::from_str::<Credentials>(&data).ok())
         .filter(|own| !own.realm.is_empty());
-    let this = match own {
+    let this = match &own {
         Some(own) => match machines.iter().position(|m| m.authid == own.authid) {
             Some(i) => machines.remove(i),
             // Signed out, the account's machines aren't listed: it's still this one.
             None => Machine {
                 name: this_machine_label(),
-                authid: own.authid,
-                realm: own.realm,
+                authid: own.authid.clone(),
+                realm: own.realm.clone(),
                 alias: String::new(),
+                local: false,
             },
         },
         None => Machine {
@@ -134,9 +138,14 @@ pub fn machines(dir: &Path) -> Result<Vec<Machine>> {
             name: this_machine_label(),
             realm: THIS_MACHINE_REALM.to_owned(),
             alias: String::new(),
+            local: false,
         },
     };
     machines.insert(0, this);
+    for machine in &mut machines {
+        machine.local =
+            machine.realm == THIS_MACHINE_REALM || own.as_ref().is_some_and(|own| machine.realm == own.realm);
+    }
     Ok(machines)
 }
 
@@ -263,6 +272,7 @@ mod tests {
         let machines = machines(&dir.0).unwrap();
         assert_eq!(realms(&machines), [THIS_MACHINE_REALM]);
         assert_eq!(machines[0].label(), this_machine_label());
+        assert!(machines[0].local);
     }
 
     #[test]
@@ -286,6 +296,7 @@ mod tests {
         let machines = machines(&dir.0).unwrap();
         assert_eq!(realms(&machines), ["realm-1"]);
         assert_eq!(machines[0].label(), this_machine_label());
+        assert!(machines[0].local);
     }
 
     #[test]
@@ -300,5 +311,7 @@ mod tests {
         let machines = machines(&dir.0).unwrap();
         assert_eq!(realms(&machines), ["realm-1", "realm-2"]);
         assert_eq!(machines[0].label(), "office");
+        assert!(machines[0].local);
+        assert!(!machines[1].local);
     }
 }

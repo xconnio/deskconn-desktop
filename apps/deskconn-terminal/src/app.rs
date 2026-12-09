@@ -478,6 +478,7 @@ impl TerminalApp {
                     view.read_with(cx, |view, _| {
                         let label = tab_label(view);
                         match view.connection {
+                            Some(true) if view.machine.local => format!("{label} (Local)").into(),
                             Some(true) => format!("{label} (Direct)").into(),
                             Some(false) => format!("{label} (Routed)").into(),
                             None => label,
