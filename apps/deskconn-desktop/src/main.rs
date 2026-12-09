@@ -22,7 +22,7 @@ const DESKTOP_ENTRY: deskconn_ui::desktop::Entry = deskconn_ui::desktop::Entry {
     name: "DeskConn",
     generic_name: "",
     comment: "Your DeskConn machines, in one window",
-    keywords: "deskconn;remote;terminal;ssh;",
+    keywords: "deskconn;remote;terminal;ssh;review;git;diff;",
     icon: include_bytes!("../assets/icon.png"),
     categories: "Network;RemoteAccess;",
 };
@@ -55,6 +55,7 @@ fn main() {
                         .ok();
                 }
             });
+            deskconn_review::init(cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();

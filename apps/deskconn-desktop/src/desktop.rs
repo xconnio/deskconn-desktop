@@ -3,6 +3,7 @@
 
 use crate::account::{AccountEvent, AccountView};
 use crate::state::State;
+use deskconn_review::ReviewApp;
 use deskconn_terminal::{Dismissed, OpenSettings, SettingsView, TerminalApp};
 use deskconn_ui::Quit;
 use deskconn_ui::theme;
@@ -49,20 +50,35 @@ const TRAFFIC_LIGHTS_WIDTH: gpui::Pixels = px(80.);
 #[derive(Clone, Copy, PartialEq)]
 enum AppKind {
     Terminal,
+    Review,
 }
 
 impl AppKind {
-    const ALL: [Self; 1] = [Self::Terminal];
+    const ALL: [Self; 2] = [Self::Terminal, Self::Review];
+
+    /// How it's saved, to be shown again on the next run.
+    fn id(self) -> &'static str {
+        match self {
+            Self::Terminal => "terminal",
+            Self::Review => "review",
+        }
+    }
+
+    fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.id() == id)
+    }
 
     fn name(self) -> &'static str {
         match self {
             Self::Terminal => TerminalApp::NAME,
+            Self::Review => ReviewApp::NAME,
         }
     }
 
     fn icon(self) -> &'static str {
         match self {
             Self::Terminal => "icons/terminal.svg",
+            Self::Review => "icons/review.svg",
         }
     }
 }
@@ -73,6 +89,7 @@ pub struct Desktop {
     /// Each app, once it's first shown: one of each, kept as the others are picked, so that
     /// what's open in it stays.
     terminal: Option<Entity<TerminalApp>>,
+    review: Option<Entity<ReviewApp>>,
     /// The settings screen, while it's open.
     settings: Option<Entity<SettingsView>>,
     /// Whether the settings screen was open as the Settings entry was pressed: the press closes
@@ -127,6 +144,7 @@ impl Desktop {
         let mut desktop = Self {
             selected: AppKind::Terminal,
             terminal: None,
+            review: None,
             settings: None,
             settings_open_at_press: false,
             account,
@@ -139,19 +157,33 @@ impl Desktop {
             shown_at: None,
             drag: WindowDrag::default(),
         };
-        desktop.show(AppKind::Terminal, window, cx);
+        // The app shown last time, or the first.
+        let app = AppKind::from_id(&state.app).unwrap_or(AppKind::Terminal);
+        desktop.show(app, window, cx);
         desktop
     }
 
     /// Shows an app, made the first time, and gives it the keys.
     fn show(&mut self, kind: AppKind, window: &mut Window, cx: &mut Context<Self>) {
-        self.selected = kind;
+        if self.selected != kind {
+            self.selected = kind;
+            self.save_state();
+        }
         match kind {
             AppKind::Terminal => {
                 let app = self.terminal.get_or_insert_with(|| {
                     let app = cx.new(|cx| TerminalApp::new(window, cx));
                     // Its tabs are drawn here, in the title bar. Its last tab closing leaves its
                     // machines to open another on, and the window open.
+                    cx.observe(&app, |_, _, cx| cx.notify()).detach();
+                    app
+                });
+                app.update(cx, |app, cx| app.focus(window, cx));
+            }
+            AppKind::Review => {
+                let app = self.review.get_or_insert_with(|| {
+                    let app = cx.new(|cx| ReviewApp::new(window, cx));
+                    // Its machine and path are drawn here, in the title bar.
                     cx.observe(&app, |_, _, cx| cx.notify()).detach();
                     app
                 });
@@ -183,6 +215,9 @@ impl Desktop {
             app.update(cx, |app, cx| app.close_popups(cx));
         }
         self.account_open = false;
+        if let Some(app) = &self.review {
+            app.update(cx, |app, cx| app.close_popups(cx));
+        }
         settings.read(cx).focus_handle(cx).focus(window, cx);
         cx.notify();
     }
@@ -191,6 +226,9 @@ impl Desktop {
     fn open_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings = None;
         if let Some(app) = &self.terminal {
+            app.update(cx, |app, cx| app.close_popups(cx));
+        }
+        if let Some(app) = &self.review {
             app.update(cx, |app, cx| app.close_popups(cx));
         }
         self.account_open = true;
@@ -204,11 +242,12 @@ impl Desktop {
         window.remove_window();
     }
 
-    /// Keeps how the sidebar is for the next run.
-    fn save_sidebar(&self) {
+    /// Saves how the window is: the sidebar, and the app shown.
+    fn save_state(&self) {
         State {
             sidebar_collapsed: self.collapsed,
             sidebar_hidden: self.hidden,
+            app: self.selected.id().to_owned(),
         }
         .save();
     }
@@ -217,14 +256,14 @@ impl Desktop {
         self.hidden = !self.hidden;
         self.shown_at = (!self.hidden).then(Instant::now);
         self.sidebar_menu = None;
-        self.save_sidebar();
+        self.save_state();
         cx.notify();
     }
 
     fn toggle_collapsed(&mut self, cx: &mut Context<Self>) {
         self.collapsed = !self.collapsed;
         self.sidebar_menu = None;
-        self.save_sidebar();
+        self.save_state();
         cx.notify();
     }
 
@@ -234,6 +273,9 @@ impl Desktop {
         self.settings = None;
         self.account_open = false;
         if let Some(app) = &self.terminal {
+            app.update(cx, |app, cx| app.close_popups(cx));
+        }
+        if let Some(app) = &self.review {
             app.update(cx, |app, cx| app.close_popups(cx));
         }
         self.sidebar_menu = Some(position);
@@ -585,6 +627,10 @@ impl Desktop {
                 let app = self.terminal.as_ref()?;
                 Some(app.update(cx, |app, cx| app.title_row(window, cx)))
             }
+            AppKind::Review => {
+                let app = self.review.as_ref()?;
+                Some(app.update(cx, |app, cx| app.title_row(window, cx)))
+            }
         }
     }
 
@@ -592,6 +638,7 @@ impl Desktop {
     fn body(&self) -> Option<AnyElement> {
         match self.selected {
             AppKind::Terminal => self.terminal.clone().map(IntoElement::into_any_element),
+            AppKind::Review => self.review.clone().map(IntoElement::into_any_element),
         }
     }
 }

@@ -1,0 +1,40 @@
+//! DeskConn Review: a git repository's uncommitted changes on your DeskConn machines, file by
+//! file, to review what was written, by AI or not, before it's committed.
+//!
+//! `ReviewApp` is the app, for a window to show once `init` has been called. DeskConn Desktop
+//! shows it; it doesn't run alone yet. Its diffs are in the terminal's font, which DeskConn
+//! loads.
+
+mod app;
+mod diff;
+mod field;
+mod noise;
+mod picker;
+mod source;
+mod state;
+
+use gpui::{App, KeyBinding};
+
+pub use crate::app::ReviewApp;
+
+use crate::app::{EditPath, NextFile, OpenRepository, PreviousFile, Refresh};
+
+/// Readies the app to be shown: its keys. Its assets need `deskconn_ui::Assets`.
+pub fn init(cx: &mut App) {
+    let app = Some("ReviewApp");
+    let (refresh, edit_path, open) = if cfg!(target_os = "macos") {
+        ("cmd-r", "cmd-l", "cmd-o")
+    } else {
+        ("ctrl-r", "ctrl-l", "ctrl-o")
+    };
+    cx.bind_keys([
+        KeyBinding::new("f5", Refresh, app),
+        KeyBinding::new(refresh, Refresh, app),
+        KeyBinding::new(edit_path, EditPath, app),
+        KeyBinding::new(open, OpenRepository, app),
+        KeyBinding::new("down", NextFile, app),
+        KeyBinding::new("j", NextFile, app),
+        KeyBinding::new("up", PreviousFile, app),
+        KeyBinding::new("k", PreviousFile, app),
+    ]);
+}
