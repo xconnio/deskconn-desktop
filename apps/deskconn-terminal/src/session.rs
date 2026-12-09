@@ -41,11 +41,10 @@ pub enum Event {
     Output(Vec<u8>),
     /// The connection was lost, and is being restored.
     Reconnecting,
-    /// The connection is back.
-    Reconnected,
-    /// Output missed while the connection was lost is no longer kept on the machine; the
-    /// screen is restored without it.
-    OutputLost,
+    /// A snapshot is about to restore the screen and modes.
+    Restoring { history_gap: bool },
+    /// The attachment is ready for input.
+    Connected,
     /// The shell exited, with its status, or the tab ended the session. The tab closes
     /// either way.
     #[allow(dead_code)]
@@ -154,9 +153,9 @@ impl Session {
         let mut attachment = self.attach(create).await.map_err(Failure::Start)?;
         let _ = events.send(Event::Started(self.id.clone()));
         // A new session has no screen to restore; after a reconnect, the snapshot redraws it.
-        let mut restore = false;
+        let mut restore_from = None;
         loop {
-            let seen = match self.serve(&mut attachment, restore, commands, events).await {
+            let seen = match self.serve(&mut attachment, restore_from, commands, events).await {
                 Ok(end) => return Ok(end),
                 Err(seen) => seen,
             };
@@ -165,8 +164,7 @@ impl Session {
                 Ok(attachment) => attachment,
                 Err(end) => return Ok(end),
             };
-            let _ = events.send(Event::Reconnected);
-            restore = true;
+            restore_from = Some(seen);
         }
     }
 
@@ -202,21 +200,27 @@ impl Session {
     }
 
     /// Serves an attachment until the session ends, or the connection does (Err, with the
-    /// output offset the terminal has seen up to). Unless restore is set, the snapshot the
+    /// output offset the terminal has seen up to). Unless restore_from is set, the snapshot the
     /// output starts with isn't shown. An attachment over the Hub is replaced by one over a
     /// direct path once the daemon has one.
     async fn serve(
         &mut self,
         attachment: &mut Attachment,
-        mut restore: bool,
+        restore_from: Option<u64>,
         commands: &mut mpsc::UnboundedReceiver<Command>,
         events: &mpsc::UnboundedSender<Event>,
     ) -> Result<Event, u64> {
-        let mut seen = attachment.reply.offset;
+        let mut seen = restore_from.unwrap_or(attachment.reply.offset);
         let mut snapshot = attachment.reply.snapshot;
+        let mut restoring = restore_from.is_some() && snapshot > 0;
         let mut ping = tokio::time::interval_at(Instant::now() + PING_INTERVAL, PING_INTERVAL);
-        if restore && attachment.reply.history_gap {
-            let _ = events.send(Event::OutputLost);
+        if restoring {
+            let _ = events.send(Event::Restoring {
+                history_gap: attachment.reply.history_gap,
+            });
+        } else {
+            seen = attachment.reply.offset;
+            let _ = events.send(Event::Connected);
         }
         let mut direct_wait = DIRECT_CHECK_MIN;
         let direct_check = sleep(direct_wait);
@@ -227,11 +231,16 @@ impl Session {
                     Some(Ok(Message::Data(data))) => {
                         let n = snapshot.min(data.len());
                         snapshot -= n;
-                        seen += (data.len() - n) as u64;
-                        let shown = if restore { &data[..] } else { &data[n..] };
+                        let shown = if restoring { &data[..] } else { &data[n..] };
                         if !shown.is_empty() {
                             let _ = events.send(Event::Output(shown.to_vec()));
                         }
+                        if restoring && snapshot == 0 {
+                            restoring = false;
+                            seen = attachment.reply.offset;
+                            let _ = events.send(Event::Connected);
+                        }
+                        seen += (data.len() - n) as u64;
                         Ok(())
                     }
                     Some(Ok(Message::Control(msg))) => match msg.op.as_str() {
@@ -243,6 +252,7 @@ impl Session {
                     None => Err(anyhow!("the connection closed")),
                 },
                 command = commands.recv() => match command {
+                    Some(Command::Input(_)) if restoring => Ok(()),
                     Some(Command::Input(data)) => attachment.send_input(&data).await,
                     Some(Command::Resize { cols, rows }) => {
                         (self.cols, self.rows) = (cols, rows);
@@ -258,16 +268,18 @@ impl Session {
                 _ = ping.tick() => {
                     attachment.send_control(ControlMsg { op: protocol::OP_PING.into(), ..Default::default() }).await
                 }
-                _ = &mut direct_check, if !attachment.direct => {
+                _ = &mut direct_check, if !attachment.direct && snapshot == 0 => {
                     // Keys typed while moving wait in commands, for the attachment moved to.
                     if let Some(moved) = self.move_direct(seen).await {
-                        // The terminal has all the output to offset: then, the snapshot redraws it.
-                        restore = moved.reply.offset != seen;
                         *attachment = moved;
-                        seen = attachment.reply.offset;
                         snapshot = attachment.reply.snapshot;
-                        if restore && attachment.reply.history_gap {
-                            let _ = events.send(Event::OutputLost);
+                        // Skip the snapshot if the terminal already has all the output.
+                        restoring = attachment.reply.offset != seen && snapshot > 0;
+                        if restoring {
+                            let _ = events.send(Event::Restoring { history_gap: attachment.reply.history_gap });
+                        } else {
+                            seen = attachment.reply.offset;
+                            let _ = events.send(Event::Connected);
                         }
                         direct_wait = DIRECT_CHECK_MIN;
                     } else {
@@ -492,7 +504,7 @@ mod tests {
         let end = loop {
             match timeout(Duration::from_secs(30), events.recv()).await.unwrap().unwrap() {
                 Event::Output(data) => output.extend(data),
-                Event::Started(_) | Event::Reconnecting | Event::Reconnected => {}
+                Event::Started(_) | Event::Reconnecting | Event::Restoring { .. } | Event::Connected => {}
                 end => break end,
             }
         };

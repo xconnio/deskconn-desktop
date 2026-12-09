@@ -93,6 +93,13 @@ fn set_colors(term: &mut Terminal) -> ghostty_vt::error::Result<()> {
     Ok(())
 }
 
+fn prepare_snapshot(term: &mut Terminal) {
+    // Cancel an interrupted escape sequence, then clear the Kitty stacks on both screens.
+    // The snapshot pushes the current flags and only enables modes that are set remotely.
+    term.vt_write(b"\x18\x1b[?1049h\x1b[<16u\x1b[?1049l\x1b[<16u");
+    term.vt_write(b"\x1b[>4;0m\x1b>\x1b[20l\x1b[?1;5;9;1000;1001;1002;1003;1004;1005;1006;1015;1016;2004l");
+}
+
 /// The session ended: the tab is to close.
 pub struct Closed;
 
@@ -112,6 +119,7 @@ pub struct TerminalView {
     session: Option<tokio::task::JoinHandle<()>>,
     /// The session's ID on the machine, once it's started.
     pub session_id: Option<String>,
+    restoring: bool,
     /// The session whose shell's directory this one starts in, if any.
     prev_session: String,
     focus: FocusHandle,
@@ -210,6 +218,7 @@ impl TerminalView {
             commands: mpsc::unbounded_channel::<Command>().0,
             session: None,
             session_id: None,
+            restoring: false,
             prev_session,
             focus,
             title: None,
@@ -341,14 +350,22 @@ impl TerminalView {
             match event {
                 Event::Started(id) => self.session_id = Some(id),
                 Event::Output(data) => self.term.vt_write(&data),
-                Event::Reconnecting => self.notice("Connection lost; reconnecting…"),
-                Event::Reconnected => {}
-                Event::OutputLost => {
-                    self.notice("Some output while disconnected is no longer kept.");
-                    // The snapshot clears the screen: what's on it goes to the scrollback first.
-                    let rows = self.term.rows().unwrap_or(0);
-                    self.term.vt_write("\r\n".repeat(rows.into()).as_bytes());
+                Event::Reconnecting => {
+                    self.restoring = true;
+                    self.notice("Connection lost; reconnecting…");
                 }
+                Event::Restoring { history_gap } => {
+                    self.restoring = true;
+                    self.reported = None;
+                    prepare_snapshot(&mut self.term);
+                    if history_gap {
+                        self.notice("Some output while disconnected is no longer kept.");
+                        // The snapshot clears the screen: what's on it goes to the scrollback first.
+                        let rows = self.term.rows().unwrap_or(0);
+                        self.term.vt_write("\r\n".repeat(rows.into()).as_bytes());
+                    }
+                }
+                Event::Connected => self.restoring = false,
                 Event::Exited(_) => {
                     cx.emit(Closed);
                     return;
@@ -393,10 +410,9 @@ impl TerminalView {
         }
     }
 
-    /// Sends input to the session: keys, pastes and mouse reports. While a retried session is
-    /// starting, it's dropped, so that none of it is typed into the new shell.
+    /// Sends keys, pastes and mouse reports once the terminal is ready to encode them.
     fn send(&self, data: Vec<u8>) {
-        if self.retrying {
+        if self.retrying || self.restoring {
             return;
         }
         let _ = self.commands.send(Command::Input(data));
@@ -1448,5 +1464,33 @@ impl Segment {
                 .text_system()
                 .shape_line(self.text.clone().into(), font_size, &[run], force_width),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restoring_a_snapshot_replaces_keyboard_modes() {
+        let mut term = Terminal::new(Options::default()).unwrap();
+        let mut keys = KeyEncoder::new().unwrap();
+        let ctrl_c = gpui::Keystroke::parse("ctrl-c").unwrap();
+
+        // A full-screen program enabled Kitty on the alternate screen. Both screens can
+        // have stale modes, and the connection can break in the middle of a sequence.
+        term.vt_write(b"\x1b[>1u\x1b[?1049h\x1b[>1u\x1b[?2004h\x1b[");
+        assert_ne!(keys.encode(&ctrl_c, &term), b"\x03");
+
+        for _ in 0..2 {
+            prepare_snapshot(&mut term);
+            term.vt_write(b"\x1b[?1049l\x1b[?1049h\x1b[>1u");
+            assert_ne!(keys.encode(&ctrl_c, &term), b"\x03");
+            assert!(!term.mode(Mode::BRACKETED_PASTE).unwrap());
+        }
+        term.vt_write(b"\x1b[<u");
+        assert_eq!(keys.encode(&ctrl_c, &term), b"\x03");
+        term.vt_write(b"\x1b[?1049l");
+        assert_eq!(keys.encode(&ctrl_c, &term), b"\x03");
     }
 }
