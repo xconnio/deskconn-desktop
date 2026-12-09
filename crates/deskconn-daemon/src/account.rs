@@ -7,8 +7,8 @@ use xconn::Value;
 use xconn::call::Call;
 use xconn::session::Session;
 
-pub use crate::daemon::{Daemon, config_dir};
-use crate::daemon::{Machine, describe};
+pub use crate::{Daemon, config_dir};
+use crate::{Machine, describe};
 
 const LOGIN: &str = "local.deskconn.login";
 const LOGIN_CANCEL: &str = "local.deskconn.login.cancel";

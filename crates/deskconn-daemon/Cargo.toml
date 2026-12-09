@@ -1,0 +1,18 @@
+[package]
+name = "deskconn-daemon"
+version = "0.1.0"
+description = "The local deskconn daemon, for the DeskConn desktop apps: the machines, and calls to them"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+dirs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml_ng.workspace = true
+tokio.workspace = true
+xconn.workspace = true
