@@ -22,6 +22,7 @@ It's built from the root of the repository: see its [README](../../README.md).
 | Ctrl+Shift+Tab, Ctrl+Page Up           | Ctrl+Shift+Tab, Cmd+Shift+[ | Previous tab       |
 | Ctrl+Shift+Left, Ctrl+Shift+Page Up    | Cmd+Shift+Left              | Move tab left      |
 | Ctrl+Shift+Right, Ctrl+Shift+Page Down | Cmd+Shift+Right             | Move tab right     |
+| Ctrl+Shift+G                           | Cmd+Shift+G                 | Group tabs by machine |
 | Ctrl+,                                 | Cmd+,                       | Settings           |
 | Alt+1 … Alt+9, Alt+0                   | Cmd+1 … Cmd+9               | Tab 1 to 9, tab 10 |
 | Ctrl+Shift+C, Ctrl+Insert              | Cmd+C                       | Copy               |
@@ -48,6 +49,10 @@ initial state, which helps when a program has left it garbled.
 
 `+` opens a tab on the current tab's machine. To open one on another machine, pick it from `▾`, or
 press Ctrl+Shift+K and type part of its name.
+
+**Group Tabs by Machine** is also available in a tab's right-click menu. The groups follow the
+order in which their machines first appear in the tab bar, and the active tab stays selected.
+**New Tab Here** opens a shell beside the clicked tab, on its machine and in its working directory.
 
 ## Settings
 

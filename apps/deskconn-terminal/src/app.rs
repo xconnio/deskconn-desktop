@@ -1,14 +1,16 @@
 //! The terminal app: tabs, each a terminal on a machine, for a window to show with its title bar.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
 use deskconn_ui::widgets::{button, live_tooltip, shortcut_label, tooltip};
 use gpui::{
-    AnyElement, App, Bounds, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable, MouseButton,
-    MouseDownEvent, Pixels, SharedString, Window, actions, anchored, canvas, deferred, div, prelude::*, px,
+    AnyElement, App, Bounds, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable, KeyContext, KeyDownEvent,
+    MouseButton, MouseDownEvent, Pixels, Point, SharedString, Window, actions, anchored, canvas, deferred, div,
+    prelude::*, px,
 };
 
 use crate::daemon::{self, Machine};
@@ -25,7 +27,8 @@ actions!(
         NextTab,
         PreviousTab,
         MoveTabLeft,
-        MoveTabRight
+        MoveTabRight,
+        GroupTabsByMachine
     ]
 );
 
@@ -49,6 +52,7 @@ pub struct TerminalApp {
     active: usize,
     /// Whether the menu of machines to open a tab on is open.
     menu: bool,
+    tab_menu: Option<(Point<Pixels>, EntityId)>,
     /// Where the button that opens the menu was drawn: a left click on it toggles the menu,
     /// rather than closing it as presses elsewhere do.
     menu_button: Rc<Cell<Bounds<Pixels>>>,
@@ -76,6 +80,7 @@ impl TerminalApp {
             tabs: Vec::new(),
             active: 0,
             menu: false,
+            tab_menu: None,
             menu_button: Rc::default(),
             palette: None,
             error: None,
@@ -113,11 +118,15 @@ impl TerminalApp {
     /// Opens a tab on machine after the one you're on, in its shell's directory if it's on
     /// the same machine.
     fn open(&mut self, machine: Machine, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_after(self.active, machine, window, cx);
+    }
+
+    fn open_after(&mut self, source: usize, machine: Machine, window: &mut Window, cx: &mut Context<Self>) {
         self.palette = None;
         let dir = self.dir.clone();
         let prev_session = self
             .tabs
-            .get(self.active)
+            .get(source)
             .filter(|tab| tab.read(cx).machine.realm == machine.realm)
             .and_then(|tab| tab.read(cx).session_id.clone())
             .unwrap_or_default();
@@ -134,8 +143,9 @@ impl TerminalApp {
         .detach();
         // The tab shows the shell's title and the connection path.
         cx.observe(&view, |_, _, cx| cx.notify()).detach();
-        self.tabs.insert((self.active + 1).min(self.tabs.len()), view);
-        self.activate((self.active + 1).min(self.tabs.len() - 1), window, cx);
+        let index = (source + 1).min(self.tabs.len());
+        self.tabs.insert(index, view);
+        self.activate(index, window, cx);
     }
 
     /// Gives the keys to the tab open, or to the machines to open one on.
@@ -151,6 +161,7 @@ impl TerminalApp {
     /// Closes the menus and the palette, as something else takes the keys.
     pub fn close_popups(&mut self, cx: &mut Context<Self>) {
         self.menu = false;
+        self.tab_menu = None;
         self.palette = None;
         if let Some(view) = self.tabs.get(self.active) {
             view.update(cx, |view, cx| view.close_menu(cx));
@@ -159,6 +170,7 @@ impl TerminalApp {
     }
 
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab_menu = None;
         self.active = index;
         match self.tabs.get(index) {
             Some(view) => view.read(cx).focus_handle(cx).focus(window, cx),
@@ -199,12 +211,15 @@ impl TerminalApp {
             cx.emit(Emptied);
             return;
         }
-        let active = if index < self.active || self.active == self.tabs.len() {
-            self.active - 1
+        if index == self.active {
+            self.activate(index.min(self.tabs.len() - 1), window, cx);
         } else {
-            self.active
-        };
-        self.activate(active, window, cx);
+            if index < self.active {
+                self.active -= 1;
+            }
+            self.tab_menu = None;
+            cx.notify();
+        }
     }
 
     /// The machine of the tab you're on, for a new tab to open on.
@@ -216,8 +231,19 @@ impl TerminalApp {
     }
 
     fn new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((_, tab_id)) = self.tab_menu {
+            self.new_tab_here(tab_id, window, cx);
+            return;
+        }
         if let Some(machine) = self.current_machine(cx) {
             self.open(machine, window, cx);
+        }
+    }
+
+    fn new_tab_here(&mut self, tab_id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.tabs.iter().position(|tab| tab.entity_id() == tab_id) {
+            let machine = self.tabs[index].read(cx).machine.clone();
+            self.open_after(index, machine, window, cx);
         }
     }
 
@@ -235,12 +261,23 @@ impl TerminalApp {
         .detach();
         palette.read(cx).focus_handle(cx).focus(window, cx);
         self.menu = false;
+        self.tab_menu = None;
         self.palette = Some(palette);
         cx.notify();
     }
 
     fn close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((_, tab_id)) = self.tab_menu {
+            self.close_tab_by_id(tab_id, window, cx);
+            return;
+        }
         self.close(self.active, window, cx);
+    }
+
+    fn close_tab_by_id(&mut self, tab_id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.tabs.iter().position(|tab| tab.entity_id() == tab_id) {
+            self.close(index, window, cx);
+        }
     }
 
     fn next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
@@ -269,6 +306,25 @@ impl TerminalApp {
 
     fn move_tab_right(&mut self, _: &MoveTabRight, window: &mut Window, cx: &mut Context<Self>) {
         self.move_tab(self.active, self.active + 1, window, cx);
+    }
+
+    fn group_tabs_by_machine(&mut self, _: &GroupTabsByMachine, _window: &mut Window, cx: &mut Context<Self>) {
+        self.tab_menu = None;
+        if let Some(active) = self.tabs.get(self.active).map(Entity::entity_id) {
+            let mut ranks = HashMap::new();
+            for tab in &self.tabs {
+                let next = ranks.len();
+                ranks.entry(tab.read(cx).machine.realm.as_str()).or_insert(next);
+            }
+            // Stable sorting keeps the current ordering within each machine's group.
+            self.tabs.sort_by_key(|tab| ranks[tab.read(cx).machine.realm.as_str()]);
+            self.active = self
+                .tabs
+                .iter()
+                .position(|tab| tab.entity_id() == active)
+                .expect("grouping preserves the active tab");
+        }
+        cx.notify();
     }
 
     /// Ends the sessions of every tab as the window goes, as closing them would, and waits for
@@ -397,15 +453,28 @@ impl TerminalApp {
                     .hover(|tab| tab.bg(theme::tab_hover()))
             })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    let palette_open = this.palette.is_some();
+                    this.close_popups(cx);
+                    if palette_open {
+                        this.activate(this.active, window, cx);
+                    }
+                    this.tab_menu = Some((event.position, id));
+                    cx.stop_propagation();
+                }),
+            )
             .on_click(cx.listener(move |this, _, window, cx| this.activate(index, window, cx)))
             // The whole of the label, which the tab may cut off, unless the close button has its own.
             .tooltip({
                 let hovered_close = self.hovered_close.clone();
+                let app = cx.entity().downgrade();
                 let view = view.downgrade();
                 // Read the current path and title while the tooltip is visible.
                 live_tooltip(move |cx| {
-                    let hidden = hovered_close.get() == Some(id);
+                    let hidden = hovered_close.get() == Some(id)
+                        || app.read_with(cx, |app, _| app.tab_menu.is_some()).unwrap_or(true);
                     view.read_with(cx, |view, _| {
                         let label = tab_label(view);
                         match view.connection {
@@ -459,6 +528,91 @@ impl TerminalApp {
                     .when(active, |button| button.visible())
                     .on_click(cx.listener(move |this, _, window, cx| this.close(index, window, cx))),
             )
+    }
+
+    fn render_tab_menu(
+        &self,
+        position: Point<Pixels>,
+        tab_id: EntityId,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let context = KeyContext::parse("TerminalApp").expect("valid terminal app context");
+        let shortcut = |action: &dyn gpui::Action| {
+            window
+                .highest_precedence_binding_for_action_in_context(action, context.clone())
+                .map(|binding| {
+                    binding
+                        .keystrokes()
+                        .iter()
+                        .map(shortcut_label)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+        };
+        let item = |id, label, shortcut: Option<String>| {
+            div()
+                .id(id)
+                .flex()
+                .justify_between()
+                .gap_6()
+                .px_3()
+                .py_1p5()
+                .rounded_md()
+                .text_sm()
+                .text_color(theme::foreground())
+                .hover(|item| item.bg(theme::tab_hover()))
+                .child(label)
+                .children(shortcut.map(|keys| div().text_color(theme::muted()).child(keys)))
+        };
+        deferred(
+            anchored().position(position).snap_to_window_with_margin(px(8.)).child(
+                div()
+                    .id("terminal-tab-menu")
+                    .occlude()
+                    .w(px(320.))
+                    .p_1()
+                    .bg(theme::titlebar())
+                    .border_1()
+                    .border_color(theme::border())
+                    .rounded_lg()
+                    .shadow_lg()
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, _, _, cx| {
+                            this.tab_menu = None;
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                        this.tab_menu = None;
+                        // Consume the right-click that dismisses the menu before it reaches a tab.
+                        if event.button == MouseButton::Right {
+                            cx.stop_propagation();
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        item("new-tab-here", "New Tab Here", shortcut(&NewTab))
+                            .on_click(cx.listener(move |this, _, window, cx| this.new_tab_here(tab_id, window, cx))),
+                    )
+                    .child(
+                        item(
+                            "group-tabs-by-machine",
+                            "Group Tabs by Machine",
+                            shortcut(&GroupTabsByMachine),
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.group_tabs_by_machine(&GroupTabsByMachine, window, cx);
+                        })),
+                    )
+                    .child(
+                        item("close-tab", "Close Tab", shortcut(&CloseTab))
+                            .on_click(cx.listener(move |this, _, window, cx| this.close_tab_by_id(tab_id, window, cx))),
+                    ),
+            ),
+        )
     }
 
     fn render_menu(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -574,7 +728,7 @@ impl TerminalApp {
 }
 
 impl Render for TerminalApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = match self.tabs.get(self.active) {
             Some(view) => div().flex_1().min_h_0().child(view.clone()).into_any_element(),
             None => self.render_machines(cx),
@@ -590,6 +744,13 @@ impl Render for TerminalApp {
             .on_action(cx.listener(Self::activate_tab))
             .on_action(cx.listener(Self::move_tab_left))
             .on_action(cx.listener(Self::move_tab_right))
+            .on_action(cx.listener(Self::group_tabs_by_machine))
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && this.tab_menu.take().is_some() {
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             // No background of its own: the window's is rounded at its corners, and this would
             // square them.
             .flex()
@@ -597,6 +758,10 @@ impl Render for TerminalApp {
             .size_full()
             .relative()
             .child(body)
+            .children(
+                self.tab_menu
+                    .map(|(position, tab)| self.render_tab_menu(position, tab, window, cx)),
+            )
             .when_some(self.palette.clone(), |content, palette| {
                 content.child(
                     div()
