@@ -13,3 +13,6 @@ deskconn-terminal.workspace = true
 deskconn-ui.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
+dirs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
