@@ -43,8 +43,8 @@ pub enum Event {
     Reconnecting,
     /// A snapshot is about to restore the screen and modes.
     Restoring { history_gap: bool },
-    /// The attachment is ready for input.
-    Connected,
+    /// The attachment is ready for input, with its direct-path status if known.
+    Connected(Option<bool>),
     /// The shell exited, with its status, or the tab ended the session. The tab closes
     /// either way.
     #[allow(dead_code)]
@@ -134,7 +134,7 @@ struct Attachment {
     messages: mpsc::Receiver<Result<Message>>,
     reply: ControlMsg,
     /// Whether the daemon's connection to the machine took a direct path, rather than the Hub.
-    direct: bool,
+    direct: Option<bool>,
 }
 
 impl Session {
@@ -220,7 +220,7 @@ impl Session {
             });
         } else {
             seen = attachment.reply.offset;
-            let _ = events.send(Event::Connected);
+            let _ = events.send(Event::Connected(attachment.direct));
         }
         let mut direct_wait = DIRECT_CHECK_MIN;
         let direct_check = sleep(direct_wait);
@@ -238,7 +238,7 @@ impl Session {
                         if restoring && snapshot == 0 {
                             restoring = false;
                             seen = attachment.reply.offset;
-                            let _ = events.send(Event::Connected);
+                            let _ = events.send(Event::Connected(attachment.direct));
                         }
                         seen += (data.len() - n) as u64;
                         Ok(())
@@ -268,7 +268,7 @@ impl Session {
                 _ = ping.tick() => {
                     attachment.send_control(ControlMsg { op: protocol::OP_PING.into(), ..Default::default() }).await
                 }
-                _ = &mut direct_check, if !attachment.direct && snapshot == 0 => {
+                _ = &mut direct_check, if attachment.direct == Some(false) && snapshot == 0 => {
                     // Keys typed while moving wait in commands, for the attachment moved to.
                     if let Some(moved) = self.move_direct(seen).await {
                         *attachment = moved;
@@ -279,7 +279,7 @@ impl Session {
                             let _ = events.send(Event::Restoring { history_gap: attachment.reply.history_gap });
                         } else {
                             seen = attachment.reply.offset;
-                            let _ = events.send(Event::Connected);
+                            let _ = events.send(Event::Connected(attachment.direct));
                         }
                         direct_wait = DIRECT_CHECK_MIN;
                     } else {
@@ -408,8 +408,7 @@ async fn terminate(dir: &std::path::Path, realm: &str, id: &str) {
 /// and makes req on it. A refusal is a [`Refused`] error.
 async fn request(dir: &std::path::Path, realm: &str, req: &ControlMsg) -> Result<Attachment> {
     let daemon = Daemon::connect(dir).await?;
-    // Unknown, it's taken as direct: the attachment isn't moved.
-    let direct = daemon.direct(realm).await.unwrap_or(true);
+    let direct = daemon.direct(realm).await.ok();
     let mut stream = daemon.open_terminal(realm).await?;
     let keys = protocol::exchange_keys(&mut stream).await?;
     protocol::write_frame(&mut stream, &keys.seal_control(req)?).await?;
@@ -504,7 +503,7 @@ mod tests {
         let end = loop {
             match timeout(Duration::from_secs(30), events.recv()).await.unwrap().unwrap() {
                 Event::Output(data) => output.extend(data),
-                Event::Started(_) | Event::Reconnecting | Event::Restoring { .. } | Event::Connected => {}
+                Event::Started(_) | Event::Reconnecting | Event::Restoring { .. } | Event::Connected(_) => {}
                 end => break end,
             }
         };

@@ -119,6 +119,8 @@ pub struct TerminalView {
     session: Option<tokio::task::JoinHandle<()>>,
     /// The session's ID on the machine, once it's started.
     pub session_id: Option<String>,
+    /// Whether the current attachment takes a direct path.
+    pub connection: Option<bool>,
     restoring: bool,
     /// The session whose shell's directory this one starts in, if any.
     prev_session: String,
@@ -218,6 +220,7 @@ impl TerminalView {
             commands: mpsc::unbounded_channel::<Command>().0,
             session: None,
             session_id: None,
+            connection: None,
             restoring: false,
             prev_session,
             focus,
@@ -351,10 +354,12 @@ impl TerminalView {
                 Event::Started(id) => self.session_id = Some(id),
                 Event::Output(data) => self.term.vt_write(&data),
                 Event::Reconnecting => {
+                    self.connection = None;
                     self.restoring = true;
                     self.notice("Connection lost; reconnecting…");
                 }
                 Event::Restoring { history_gap } => {
+                    self.connection = None;
                     self.restoring = true;
                     self.reported = None;
                     prepare_snapshot(&mut self.term);
@@ -365,18 +370,27 @@ impl TerminalView {
                         self.term.vt_write("\r\n".repeat(rows.into()).as_bytes());
                     }
                 }
-                Event::Connected => self.restoring = false,
+                Event::Connected(direct) => {
+                    self.restoring = false;
+                    self.connection = direct;
+                }
                 Event::Exited(_) => {
                     cx.emit(Closed);
                     return;
                 }
-                Event::Displaced => self.notice("This session was opened elsewhere."),
+                Event::Displaced => {
+                    self.connection = None;
+                    self.notice("This session was opened elsewhere.");
+                }
                 Event::StartFailed(message) => {
                     self.notice(&message);
                     self.notice("Press Enter to retry, or Esc to close.");
                     self.start_failed = Some(message);
                 }
-                Event::Failed(message) => self.notice(&message),
+                Event::Failed(message) => {
+                    self.connection = None;
+                    self.notice(&message);
+                }
             }
         }
         self.answer_requests(cx);
