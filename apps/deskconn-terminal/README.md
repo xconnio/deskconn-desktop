@@ -38,8 +38,9 @@ It's built from the root of the repository: see its [README](../../README.md).
 On Linux, selected text can be pasted with a middle click. Ctrl+click (Cmd+click on macOS) opens
 a link, and a right click opens the terminal menu.
 
-Find searches the current tab's screen and scrollback. Press Enter to move toward older matches,
-Shift+Enter to move toward newer matches, and Esc to close the search.
+Find searches the current tab's screen and scrollback. Type a query and press Enter to search.
+Press Enter again to move toward older matches, Shift+Enter to move toward newer matches, and Esc
+to close the search.
 
 Programs that use the mouse, such as Claude Code, Codex, vim, and htop, receive its clicks, drags,
 and wheel. Hold Shift to select text or open the menu instead.
