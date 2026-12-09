@@ -13,6 +13,7 @@ pub struct Find {
     pub query: String,
     pub replace_query: bool,
     search: Search,
+    submitted: bool,
     select_first: bool,
     failed: bool,
     last_result: Option<(Status, usize, Option<usize>)>,
@@ -25,6 +26,7 @@ impl Find {
             query: String::new(),
             replace_query: false,
             search: Search::new(term)?,
+            submitted: false,
             select_first: false,
             failed: false,
             last_result: None,
@@ -33,14 +35,15 @@ impl Find {
 
     pub fn query_changed(&mut self, term: &Terminal) {
         self.replace_query = false;
-        self.select_first = !self.query.is_empty();
-        self.last_result = None;
-        self.failed = self.search.set_needle(term, Some(&self.query)).is_err();
+        if self.submitted {
+            let _ = self.search.set_needle(term, None);
+            self.submitted = false;
+        }
     }
 
     /// Work through scrollback in bounded steps so typing and drawing stay responsive.
     pub fn advance(&mut self, term: &Terminal) {
-        if self.query.is_empty() || self.failed {
+        if !self.submitted || self.failed {
             return;
         }
         let result: Result<()> = (|| {
@@ -70,15 +73,29 @@ impl Find {
 
     /// Request another frame while scanning, or if layout refreshed the results after the bar rendered.
     pub fn needs_frame(&self) -> bool {
-        !self.query.is_empty()
+        self.submitted
             && !self.failed
             && self
                 .progress()
                 .is_ok_and(|progress| progress.0 != Status::Complete || Some(progress) != self.last_result)
     }
 
+    pub fn submit_or_navigate(&mut self, term: &Terminal, older: bool) {
+        if self.query.is_empty() {
+            return;
+        }
+        if !self.submitted {
+            self.submitted = true;
+            self.select_first = true;
+            self.last_result = None;
+            self.failed = self.search.set_needle(term, Some(&self.query)).is_err();
+        } else {
+            self.navigate(term, older);
+        }
+    }
+
     pub fn navigate(&mut self, term: &Terminal, older: bool) {
-        if self.query.is_empty() || self.failed {
+        if !self.submitted || self.failed {
             return;
         }
         let result = self.search.feed(term).and_then(|()| {
@@ -99,6 +116,9 @@ impl Find {
         if self.query.is_empty() {
             return String::new();
         }
+        if !self.submitted {
+            return "Press Enter".into();
+        }
         if self.failed {
             return "Search unavailable".into();
         }
@@ -117,7 +137,7 @@ impl Find {
 
     /// Visible portions of the matches, including matches crossing viewport edges.
     pub fn highlights(&mut self, term: &Terminal) -> Result<Vec<(PointCoordinate, PointCoordinate, bool)>> {
-        if self.query.is_empty() || self.failed {
+        if !self.submitted || self.failed {
             return Ok(Vec::new());
         }
         self.search.feed(term)?;

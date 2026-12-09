@@ -511,10 +511,8 @@ impl TerminalView {
         cx.stop_propagation();
         match key.key.as_str() {
             "escape" => return self.close_find(window, cx),
-            "enter" | "up" | "down" => {
-                let older = key.key == "up" || (key.key == "enter" && !modifiers.shift);
-                find.navigate(&self.term, older);
-            }
+            "enter" => find.submit_or_navigate(&self.term, !modifiers.shift),
+            "up" | "down" => find.navigate(&self.term, key.key == "up"),
             "a" if modifiers.secondary(cx) => find.replace_query = !find.query.is_empty(),
             "backspace" => {
                 if find.replace_query {
