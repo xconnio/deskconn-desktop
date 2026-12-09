@@ -8,6 +8,7 @@ use deskconn_ui::Quit;
 use deskconn_ui::theme;
 use deskconn_ui::widgets::{shortcut_label, tooltip};
 use deskconn_ui::window::{self, Corners, Side, TITLE_BAR_HEIGHT, WindowDrag, window_controls};
+use deskconn_ui::zoom::{self, rems_from_px, to_pixels};
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -24,19 +25,21 @@ actions!(
     ]
 );
 
+/// Sizes, in pixels at the usual zoom.
+///
 /// The sidebar's width, and its width collapsed, showing only the apps' icons.
-const SIDEBAR_WIDTH: gpui::Pixels = px(240.);
-const SIDEBAR_COLLAPSED_WIDTH: gpui::Pixels = px(68.);
+const SIDEBAR_WIDTH: f32 = 240.;
+const SIDEBAR_COLLAPSED_WIDTH: f32 = 68.;
 /// The size of the sidebar's icons, and how far they are from its left edge: the same collapsed
 /// or not, so that collapsing it only hides their labels.
-const SIDEBAR_ICON: gpui::Pixels = px(20.);
-const SIDEBAR_ICON_LEFT: gpui::Pixels = px(24.);
+const SIDEBAR_ICON: f32 = 20.;
+const SIDEBAR_ICON_LEFT: f32 = 24.;
 /// The room around an entry's icon, to its edges.
-const ITEM_PADDING: gpui::Pixels = px(12.);
+const ITEM_PADDING: f32 = 12.;
 /// The room around the toggle's icon, to its edges.
-const TOGGLE_PADDING: gpui::Pixels = px(6.);
+const TOGGLE_PADDING: f32 = 6.;
 /// The rounding of the entries' and the toggle's corners.
-const ITEM_ROUNDING: gpui::Pixels = px(10.);
+const ITEM_ROUNDING: f32 = 10.;
 /// The app's logo: the D of its icon, drawn as the other icons are.
 const LOGO: &str = "icons/deskconn.svg";
 /// The room macOS keeps at the window's top left for its traffic lights.
@@ -271,8 +274,8 @@ impl Desktop {
             .items_center()
             .justify_center()
             .flex_none()
-            .size(SIDEBAR_ICON + TOGGLE_PADDING * 2.)
-            .rounded(ITEM_ROUNDING)
+            .size(rems_from_px(SIDEBAR_ICON + TOGGLE_PADDING * 2.))
+            .rounded(rems_from_px(ITEM_ROUNDING))
             .hover(|toggle| toggle.bg(theme::tab_hover()))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
@@ -280,11 +283,11 @@ impl Desktop {
             .child(
                 div()
                     .relative()
-                    .size(SIDEBAR_ICON)
+                    .size(rems_from_px(SIDEBAR_ICON))
                     .child(
                         svg()
                             .path("icons/sidebar.svg")
-                            .size(SIDEBAR_ICON)
+                            .size(rems_from_px(SIDEBAR_ICON))
                             .text_color(theme::muted())
                             .when(logo, |icon| icon.opacity(0.))
                             .group_hover("sidebar-toggle", |icon| {
@@ -298,7 +301,7 @@ impl Desktop {
                                 .absolute()
                                 .top_0()
                                 .left_0()
-                                .size(SIDEBAR_ICON)
+                                .size(rems_from_px(SIDEBAR_ICON))
                                 .text_color(theme::foreground())
                                 .group_hover("sidebar-toggle", |logo| logo.opacity(0.)),
                         )
@@ -357,7 +360,7 @@ impl Desktop {
                         }
                     }))
                     .occlude()
-                    .min_w(px(220.))
+                    .min_w(rems_from_px(220.))
                     .p_1()
                     .bg(theme::titlebar())
                     .border_1()
@@ -434,7 +437,7 @@ impl Desktop {
         let top = if collapsed {
             // On macOS, the traffic lights are over it: the toggle is in the title bar then.
             // Its icon is in line with the entries'.
-            top.pl(SIDEBAR_ICON_LEFT - TOGGLE_PADDING)
+            top.pl(rems_from_px(SIDEBAR_ICON_LEFT - TOGGLE_PADDING))
                 .when(!cfg!(target_os = "macos"), |top| top.child(toggle))
         } else {
             let top = match left_buttons {
@@ -447,14 +450,14 @@ impl Desktop {
                         .flex_row()
                         .items_center()
                         .gap_3()
-                        .pl(SIDEBAR_ICON_LEFT)
+                        .pl(rems_from_px(SIDEBAR_ICON_LEFT))
                         .text_base()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme::foreground())
                         .child(
                             svg()
                                 .path(LOGO)
-                                .size(SIDEBAR_ICON)
+                                .size(rems_from_px(SIDEBAR_ICON))
                                 .flex_none()
                                 .text_color(theme::foreground()),
                         )
@@ -462,7 +465,7 @@ impl Desktop {
                 ),
             };
             top.child(div().flex_1())
-                .child(div().pr(SIDEBAR_ICON_LEFT - TOGGLE_PADDING).child(toggle))
+                .child(div().pr(rems_from_px(SIDEBAR_ICON_LEFT - TOGGLE_PADDING)).child(toggle))
         };
         let apps = AppKind::ALL.map(|kind| {
             item(kind.name(), kind.icon(), kind.name(), kind == self.selected, collapsed)
@@ -504,11 +507,11 @@ impl Desktop {
             .flex()
             .flex_col()
             .flex_none()
-            .w(if collapsed {
+            .w(rems_from_px(if collapsed {
                 SIDEBAR_COLLAPSED_WIDTH
             } else {
                 SIDEBAR_WIDTH
-            })
+            }))
             .h_full()
             .bg(theme::titlebar())
             .border_r_1()
@@ -544,7 +547,7 @@ impl Desktop {
                             .flex_col()
                             .gap_1()
                             .pt_2()
-                            .px(SIDEBAR_ICON_LEFT - ITEM_PADDING)
+                            .px(rems_from_px(SIDEBAR_ICON_LEFT - ITEM_PADDING))
                             .children(apps),
                     )
                     .child(div().flex_1())
@@ -553,7 +556,7 @@ impl Desktop {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .px(SIDEBAR_ICON_LEFT - ITEM_PADDING)
+                            .px(rems_from_px(SIDEBAR_ICON_LEFT - ITEM_PADDING))
                             .pb_3()
                             .child(account)
                             .child(settings),
@@ -608,16 +611,17 @@ fn item(
         .group(id)
         .flex()
         .items_center()
-        .rounded(ITEM_ROUNDING)
+        .rounded(rems_from_px(ITEM_ROUNDING))
         .flex_row()
         .text_sm()
         // Labels are clear, whether picked or not: the background tells which is.
         .text_color(theme::foreground())
         .gap_3()
-        .h(px(44.))
-        .px(ITEM_PADDING)
+        .h(rems_from_px(44.))
+        .px(rems_from_px(ITEM_PADDING))
         .when(collapsed, |item| {
-            item.w(SIDEBAR_ICON + ITEM_PADDING * 2.).tooltip(tooltip(label.clone()))
+            item.w(rems_from_px(SIDEBAR_ICON + ITEM_PADDING * 2.))
+                .tooltip(tooltip(label.clone()))
         })
         .when(selected, |item| {
             item.bg(theme::tab_active()).font_weight(FontWeight::MEDIUM)
@@ -628,7 +632,7 @@ fn item(
         .child(
             svg()
                 .path(icon)
-                .size(SIDEBAR_ICON)
+                .size(rems_from_px(SIDEBAR_ICON))
                 .flex_none()
                 .text_color(if selected { theme::foreground() } else { theme::muted() })
                 .group_hover(id, |icon| icon.text_color(theme::foreground())),
@@ -638,6 +642,8 @@ fn item(
 
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // First, as what's drawn is sized by it.
+        zoom::apply(window, cx);
         let tiling = window::tiling(window);
         let buttons = window::button_layout(cx);
         let hidden = self.hidden;
@@ -656,7 +662,7 @@ impl Render for Desktop {
         let logo_first = !cfg!(target_os = "macos") && left_buttons.is_none();
         let title_bar = window::title_bar("titlebar", &self.drag, tiling, corners)
             .when(!hidden && self.collapsed && cfg!(target_os = "macos"), |bar| {
-                bar.pl(TRAFFIC_LIGHTS_WIDTH - SIDEBAR_COLLAPSED_WIDTH)
+                bar.pl((TRAFFIC_LIGHTS_WIDTH - to_pixels(rems_from_px(SIDEBAR_COLLAPSED_WIDTH), window)).max(px(0.)))
                     .child(self.sidebar_toggle(false, window, cx))
             })
             .when(hidden && cfg!(target_os = "macos"), |bar| bar.pl(TRAFFIC_LIGHTS_WIDTH))
@@ -674,7 +680,9 @@ impl Render for Desktop {
                 bar.child(
                     div()
                         .flex_none()
-                        .when(logo_first, |logo| logo.pl(SIDEBAR_ICON_LEFT - TOGGLE_PADDING))
+                        .when(logo_first, |logo| {
+                            logo.pl(rems_from_px(SIDEBAR_ICON_LEFT - TOGGLE_PADDING))
+                        })
                         .pr_2()
                         .child(self.sidebar_toggle(true, window, cx)),
                 )
@@ -692,8 +700,12 @@ impl Render for Desktop {
             .relative()
             .child(title_bar)
             .child(div().flex_1().min_h_0().children(self.body()))
-            .when_some(self.settings.clone(), |main, settings| main.child(over_app(settings)))
-            .when(self.account_open, |main| main.child(over_app(self.account.clone())));
+            .when_some(self.settings.clone(), |main, settings| {
+                main.child(over_app(settings, window))
+            })
+            .when(self.account_open, |main| {
+                main.child(over_app(self.account.clone(), window))
+            });
         let content = div()
             .id("desktop")
             .on_action(cx.listener(Self::open_settings))
@@ -711,10 +723,10 @@ impl Render for Desktop {
 }
 
 /// A screen over the app, as the settings are, at its top.
-fn over_app(screen: impl IntoElement) -> impl IntoElement {
+fn over_app(screen: impl IntoElement, window: &Window) -> impl IntoElement {
     div()
         .absolute()
-        .top(TITLE_BAR_HEIGHT + px(48.))
+        .top(to_pixels(TITLE_BAR_HEIGHT, window) + to_pixels(rems_from_px(48.), window))
         .left_0()
         .right_0()
         .flex()

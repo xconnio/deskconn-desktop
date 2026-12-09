@@ -6,6 +6,7 @@ pub mod desktop;
 pub mod theme;
 pub mod widgets;
 pub mod window;
+pub mod zoom;
 
 gpui::actions!(
     app,

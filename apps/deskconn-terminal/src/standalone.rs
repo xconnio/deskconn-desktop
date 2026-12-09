@@ -3,6 +3,7 @@
 
 use deskconn_ui::Quit;
 use deskconn_ui::window::{self, Corners, Side, TITLE_BAR_HEIGHT, WindowDrag, window_controls};
+use deskconn_ui::zoom::{self, rems_from_px, to_pixels};
 use gpui::{Context, Entity, Focusable, Window, div, prelude::*, px};
 
 use crate::app::{Emptied, TerminalApp};
@@ -69,6 +70,8 @@ impl Standalone {
 
 impl Render for Standalone {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // First, as what's drawn is sized by it.
+        zoom::apply(window, cx);
         let tiling = window::tiling(window);
         let buttons = window::button_layout(cx);
         let has_tabs = self.app.read(cx).has_tabs();
@@ -109,7 +112,7 @@ impl Render for Standalone {
                 content.child(
                     div()
                         .absolute()
-                        .top(TITLE_BAR_HEIGHT + px(48.))
+                        .top(to_pixels(TITLE_BAR_HEIGHT, window) + to_pixels(rems_from_px(48.), window))
                         .left_0()
                         .right_0()
                         .flex()

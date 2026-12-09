@@ -1,5 +1,6 @@
 //! A palette to pick a machine by typing part of its name, for a new tab to open on.
 
+use deskconn_ui::zoom::rems_from_px;
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton, Window, div, prelude::*, px,
 };
@@ -120,7 +121,7 @@ impl Render for MachinePalette {
             .collect();
         let empty = items.is_empty();
 
-        let caret = div().w(px(1.)).h(px(16.)).bg(theme::foreground());
+        let caret = div().w(px(1.)).h(rems_from_px(16.)).bg(theme::foreground());
         // The caret goes after what's typed, or before the hint while nothing is.
         let field = if self.query.is_empty() {
             vec![caret, div().text_color(theme::muted()).child("New Tab On…")]
@@ -132,7 +133,7 @@ impl Render for MachinePalette {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
             .occlude()
-            .w(px(420.))
+            .w(rems_from_px(420.))
             .max_w_full()
             .flex()
             .flex_col()
@@ -161,7 +162,7 @@ impl Render for MachinePalette {
                     .flex()
                     .flex_col()
                     .p_1()
-                    .max_h(px(320.))
+                    .max_h(rems_from_px(320.))
                     .overflow_y_scroll()
                     .children(items)
                     .when(empty, |list| {
