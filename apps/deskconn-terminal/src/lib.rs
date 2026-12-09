@@ -29,7 +29,9 @@ use gpui::{
 pub use crate::app::{Emptied, TerminalApp};
 pub use crate::settings_view::{Dismissed, OpenSettings, SettingsView};
 
-use crate::app::{ActivateTab, CloseTab, MoveTabLeft, MoveTabRight, NewTab, NewTabOn, NextTab, PreviousTab};
+use crate::app::{
+    ActivateTab, CloseTab, GroupTabsByMachine, MoveTabLeft, MoveTabRight, NewTab, NewTabOn, NextTab, PreviousTab,
+};
 use crate::standalone::Standalone;
 use crate::terminal_view::{
     Clear, Copy, DecreaseFontSize, FindText, IncreaseFontSize, Paste, Reset, ResetFontSize, SelectAll,
@@ -135,6 +137,7 @@ fn bind_keys(cx: &mut App) {
             KeyBinding::new("ctrl-shift-tab", PreviousTab, app),
             KeyBinding::new("cmd-shift-left", MoveTabLeft, app),
             KeyBinding::new("cmd-shift-right", MoveTabRight, app),
+            KeyBinding::new("cmd-shift-g", GroupTabsByMachine, app),
             KeyBinding::new("cmd-f", FindText, Some("TerminalView")),
             KeyBinding::new("cmd-c", Copy, Some("Terminal")),
             KeyBinding::new("cmd-k", Clear, Some("Terminal")),
@@ -160,6 +163,7 @@ fn bind_keys(cx: &mut App) {
             KeyBinding::new("ctrl-shift-tab", PreviousTab, app),
             KeyBinding::new("ctrl-shift-left", MoveTabLeft, app),
             KeyBinding::new("ctrl-shift-right", MoveTabRight, app),
+            KeyBinding::new("ctrl-shift-g", GroupTabsByMachine, app),
             KeyBinding::new("ctrl-shift-pageup", MoveTabLeft, app),
             KeyBinding::new("ctrl-shift-pagedown", MoveTabRight, app),
             // The later bindings of an action are the ones menus show.
