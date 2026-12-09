@@ -91,9 +91,15 @@ pub fn run() {
                 window_min_size: Some(size(px(360.), px(200.))),
                 ..Default::default()
             };
-            cx.open_window(options, |window, cx| cx.new(|cx| Standalone::new(window, cx)))
-                .expect("open the window");
-            cx.activate(true);
+            let opening = cx.open_window(options, |window, cx| cx.new(|cx| Standalone::new(window, cx)));
+            cx.spawn(async move |cx| {
+                if let Err(err) = opening.await {
+                    eprintln!("open the window: {err:#}");
+                    std::process::exit(1);
+                }
+                cx.update(|cx| cx.activate(true));
+            })
+            .detach();
         });
 }
 
@@ -169,12 +175,19 @@ fn bind_keys(cx: &mut App) {
 
     // The first tabs by number: Alt+1 to Alt+9, and Alt+0 for the tenth; on macOS, Cmd+1 to
     // Cmd+9, as Cmd+0 resets the font size there.
-    let (modifier, tabs) = if cfg!(target_os = "macos") {
-        ("cmd", 9)
+    let tab_keys: &[&str] = if cfg!(target_os = "macos") {
+        &[
+            "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9",
+        ]
     } else {
-        ("alt", 10)
+        &[
+            "alt-1", "alt-2", "alt-3", "alt-4", "alt-5", "alt-6", "alt-7", "alt-8", "alt-9", "alt-0",
+        ]
     };
     cx.bind_keys(
-        (0..tabs).map(|index| KeyBinding::new(&format!("{modifier}-{}", (index + 1) % 10), ActivateTab(index), app)),
+        tab_keys
+            .iter()
+            .enumerate()
+            .map(|(index, &key)| KeyBinding::new(key, ActivateTab(index), app)),
     );
 }

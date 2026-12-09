@@ -159,7 +159,7 @@ mod tests {
     use super::*;
     use ghostty_vt::terminal::Options;
 
-    fn esc(terminal: &Terminal, key: &str) -> Vec<u8> {
+    fn esc(terminal: &Terminal, key: &'static str) -> Vec<u8> {
         let mut keystroke = Keystroke::parse(key).unwrap();
         if keystroke.key.len() == 1 && !keystroke.modifiers.control && !keystroke.modifiers.alt {
             keystroke.key_char = Some(keystroke.key.clone());

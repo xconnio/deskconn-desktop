@@ -51,8 +51,14 @@ fn main() {
                 window_min_size: Some(size(px(560.), px(240.))),
                 ..Default::default()
             };
-            cx.open_window(options, |window, cx| cx.new(|cx| Desktop::new(window, cx)))
-                .expect("open the window");
-            cx.activate(true);
+            let opening = cx.open_window(options, |window, cx| cx.new(|cx| Desktop::new(window, cx)));
+            cx.spawn(async move |cx| {
+                if let Err(err) = opening.await {
+                    eprintln!("open the window: {err:#}");
+                    std::process::exit(1);
+                }
+                cx.update(|cx| cx.activate(true));
+            })
+            .detach();
         });
 }

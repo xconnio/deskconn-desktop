@@ -18,7 +18,7 @@ use ghostty_vt::terminal::{Event as TermEvent, Mode, Options, PointCoordinate, S
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, Entity, EventEmitter, FocusHandle, Focusable, Font, FontStyle,
     FontWeight, Hitbox, HitboxBehavior, Hsla, KeyDownEvent, Modifiers, ModifiersChangedEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ScrollDelta, ScrollWheelEvent, ShapedLine,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ScrollDelta, ScrollEvent, ShapedLine,
     SharedString, Size, StrikethroughStyle, Task, TextAlign, TextRun, UnderlineStyle, Window, actions, anchored,
     canvas, deferred, div, fill, hsla, outline, point, prelude::*, px, size,
 };
@@ -634,7 +634,7 @@ impl TerminalView {
         cx.notify();
     }
 
-    fn scroll_wheel(&mut self, event: &ScrollWheelEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn scroll_wheel(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(cell) = self.cell else { return };
         let reporting = self.reports_mouse(event.modifiers);
         self.scroll += match event.delta {
@@ -752,7 +752,7 @@ impl TerminalView {
         let Some(at) = self.grid_position(event.position) else {
             return;
         };
-        if event.modifiers.secondary()
+        if event.modifiers.secondary(cx)
             && let Some(link) = selection::link_at(&self.term, at.cell)
         {
             cx.open_url(&link.url);
@@ -867,7 +867,7 @@ impl TerminalView {
     fn hover(&mut self, position: Point<Pixels>, modifiers: Modifiers, cx: &mut Context<Self>) {
         let link = self
             .grid_position(position)
-            .filter(|_| modifiers.secondary() && self.grid.contains(&position))
+            .filter(|_| modifiers.secondary(cx) && self.grid.contains(&position))
             .and_then(|at| selection::link_at(&self.term, at.cell));
         if link != self.link {
             self.link = link;
@@ -1211,7 +1211,7 @@ impl Render for TerminalView {
             .on_action(|_: &IncreaseFontSize, _, cx| set_font_size(Settings::get(cx).font_size + 1., cx))
             .on_action(|_: &DecreaseFontSize, _, cx| set_font_size(Settings::get(cx).font_size - 1., cx))
             .on_action(|_: &ResetFontSize, _, cx| set_font_size(Settings::default().font_size, cx))
-            .on_scroll_wheel(cx.listener(Self::scroll_wheel))
+            .on_scroll(cx.listener(Self::scroll_wheel))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|view, _, window, cx| view.focus.focus(window, cx)),

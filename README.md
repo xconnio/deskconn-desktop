@@ -67,6 +67,5 @@ builds them in the manylinux_2_28 image.
 
 ## Notes
 
-GPUI comes from Zed's repository at a release tag. Its dependency `zed-async-tar` needs `xattr`
-0.2, which no longer builds with current `libc`. `vendor/xattr` is that crate with a one-line fix,
-applied through `[patch.crates-io]` until GPUI moves on.
+`gpui` and `gpui_platform` are pinned to the same commit in the
+[standalone GPUI repository](https://github.com/zed-industries/gpui).

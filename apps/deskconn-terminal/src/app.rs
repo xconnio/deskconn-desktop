@@ -317,7 +317,7 @@ impl TerminalApp {
                 div()
                     .flex()
                     .flex_row()
-                    .flex_shrink()
+                    .flex_shrink(1.)
                     .h_full()
                     .items_end()
                     .min_w_0()
@@ -381,7 +381,7 @@ impl TerminalApp {
             // All the same width, whatever their titles, shrinking together when they don't fit,
             // so that a tab doesn't grow as its shell sets its title.
             .w(TAB_WIDTH)
-            .flex_shrink()
+            .flex_shrink(1.)
             .min_w(px(72.))
             .pl_3()
             .pr_1()

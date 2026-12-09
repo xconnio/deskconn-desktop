@@ -89,6 +89,7 @@ pub fn frame<E: IntoElement + Styled + FluentBuilder>(content: E, window: &mut W
                 offset: point(px(0.), px(0.)),
                 blur_radius: SHADOW / 2.,
                 spread_radius: px(0.),
+                inset: false,
             }])
         });
     div()
