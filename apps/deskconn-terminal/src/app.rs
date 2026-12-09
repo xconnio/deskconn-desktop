@@ -113,6 +113,7 @@ impl TerminalApp {
     /// Opens a tab on machine after the one you're on, in its shell's directory if it's on
     /// the same machine.
     fn open(&mut self, machine: Machine, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette = None;
         let dir = self.dir.clone();
         let prev_session = self
             .tabs
