@@ -27,17 +27,19 @@ use tokio::sync::mpsc;
 use crate::daemon::Machine;
 use crate::keys::KeyEncoder;
 use crate::mouse::{self, MouseEncoder};
+use crate::search::Find;
 use crate::selection::{self, Autoscroll, GridPosition, Link, Selector, UNIT};
 use crate::session::{self, Command, Event};
 use crate::settings::Settings;
 use crate::settings_view::OpenSettings;
 use crate::theme::{self, Theme};
-use deskconn_ui::widgets::shortcut_label;
+use deskconn_ui::widgets::{shortcut_label, tooltip};
 
 actions!(
     terminal,
     [
         Copy,
+        FindText,
         Paste,
         SelectAll,
         Clear,
@@ -125,6 +127,7 @@ pub struct TerminalView {
     /// The session whose shell's directory this one starts in, if any.
     prev_session: String,
     focus: FocusHandle,
+    find: Option<Find>,
     /// The title the shell set, if any.
     pub title: Option<String>,
     /// The size of a cell, once laid out.
@@ -176,7 +179,7 @@ impl EventEmitter<Closed> for TerminalView {}
 
 impl Focusable for TerminalView {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
-        self.focus.clone()
+        self.find.as_ref().map_or(&self.focus, |find| &find.focus).clone()
     }
 }
 
@@ -224,6 +227,7 @@ impl TerminalView {
             restoring: false,
             prev_session,
             focus,
+            find: None,
             title: None,
             cell: None,
             font_size: px(0.),
@@ -476,6 +480,173 @@ impl TerminalView {
         }
     }
 
+    fn open_find(&mut self, _: &FindText, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        if let Some(find) = &mut self.find {
+            find.replace_query = !find.query.is_empty();
+            find.focus.focus(window, cx);
+            cx.notify();
+            return;
+        }
+        let Ok(find) = Find::new(&self.term, cx.focus_handle()) else {
+            return;
+        };
+        find.focus.focus(window, cx);
+        self.find = Some(find);
+        cx.notify();
+    }
+
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find = None;
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn find_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(find) = &mut self.find else {
+            return;
+        };
+        let key = &event.keystroke;
+        let modifiers = &key.modifiers;
+        cx.stop_propagation();
+        match key.key.as_str() {
+            "escape" => return self.close_find(window, cx),
+            "enter" | "up" | "down" => {
+                let older = key.key == "up" || (key.key == "enter" && !modifiers.shift);
+                find.navigate(&self.term, older);
+            }
+            "a" if modifiers.secondary(cx) => find.replace_query = !find.query.is_empty(),
+            "backspace" => {
+                if find.replace_query {
+                    find.query.clear();
+                } else if modifiers.control || modifiers.alt {
+                    let prefix = find.query.trim_end().trim_end_matches(|c: char| !c.is_whitespace());
+                    find.query.truncate(prefix.len());
+                } else {
+                    find.query.pop();
+                }
+                find.query_changed(&self.term);
+            }
+            _ => {
+                let text = if (key.key == "v" && modifiers.secondary(cx)) || (key.key == "insert" && modifiers.shift) {
+                    cx.read_from_clipboard().and_then(|item| item.text())
+                } else if !modifiers.control && !modifiers.platform {
+                    key.key_char.clone()
+                } else {
+                    None
+                };
+                if let Some(text) = text {
+                    let text: String = text.chars().filter(|c| !c.is_control()).collect();
+                    if !text.is_empty() {
+                        if find.replace_query {
+                            find.query.clear();
+                        }
+                        find.query.push_str(&text);
+                        find.query_changed(&self.term);
+                    }
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn render_find(&self, find: &Find, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let focus = find.focus.clone();
+        let focused = focus.is_focused(window);
+        let button = |id, label, description| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_none()
+                .size(px(28.))
+                .text_size(px(20.))
+                .rounded_md()
+                .hover(|button| button.bg(theme::tab_hover()))
+                .tooltip(tooltip(description))
+                .child(label)
+        };
+        div()
+            .id("terminal-find")
+            .track_focus(&focus)
+            .on_key_down(cx.listener(Self::find_key_down))
+            .flex()
+            .items_center()
+            .gap_2()
+            .flex_none()
+            .px_2()
+            .py_1()
+            .bg(theme::titlebar())
+            .border_b_1()
+            .border_color(theme::border())
+            .text_sm()
+            .text_color(theme::foreground())
+            .child(
+                div()
+                    .id("terminal-find-query")
+                    .flex_1()
+                    .min_w_0()
+                    .px_2()
+                    .py_1()
+                    .border_1()
+                    .border_color(if focused { theme::muted() } else { theme::border() })
+                    .rounded_md()
+                    .cursor(CursorStyle::IBeam)
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| focus.focus(window, cx))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .when(focused && find.query.is_empty(), |input| {
+                                input.child(div().w(px(1.)).h(px(14.)).mr_1().bg(theme::foreground()))
+                            })
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .when(find.query.is_empty(), |input| {
+                                        input.text_color(theme::muted()).child("Find in terminal…")
+                                    })
+                                    .when(!find.query.is_empty(), |input| {
+                                        input
+                                            .when(focused && find.replace_query, |input| input.bg(theme::selection()))
+                                            .child(find.query.clone())
+                                    }),
+                            )
+                            .when(focused && !find.query.is_empty() && !find.replace_query, |input| {
+                                input.child(div().flex_none().w(px(1.)).h(px(14.)).bg(theme::foreground()))
+                            }),
+                    ),
+            )
+            .child(div().flex_none().text_sm().child(find.status()))
+            .child(
+                button("find-older", "↑", "Older match")
+                    .text_size(px(16.))
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        if let Some(find) = &mut view.find {
+                            find.navigate(&view.term, true);
+                            cx.notify();
+                        }
+                    })),
+            )
+            .child(
+                button("find-newer", "↓", "Newer match")
+                    .text_size(px(16.))
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        if let Some(find) = &mut view.find {
+                            find.navigate(&view.term, false);
+                            cx.notify();
+                        }
+                    })),
+            )
+            .child(
+                button("find-close", "×", "Close search").on_click(cx.listener(|view, _, window, cx| {
+                    view.close_find(window, cx);
+                })),
+            )
+    }
+
     /// Selects all there is, the scrollback with the screen, to copy; on Linux it's offered for a
     /// middle click to paste, as any selection is.
     fn select_all(&mut self, _: &SelectAll, _window: &mut Window, cx: &mut Context<Self>) {
@@ -557,6 +728,7 @@ impl TerminalView {
         let copy = item("copy", "Copy", shortcut(&Copy), menu.can_copy);
         let paste = item("paste", "Paste", shortcut(&Paste), true);
         let select_all = item("select-all", "Select All", shortcut(&SelectAll), true);
+        let find = item("find", "Find…", shortcut(&FindText), true);
         let clear = item("clear", "Clear", shortcut(&Clear), true);
         let reset = item("reset", "Reset", shortcut(&Reset), true);
         let settings = item("settings", "Settings…", shortcut(&OpenSettings), true);
@@ -588,6 +760,9 @@ impl TerminalView {
                         .child(paste.on_click(cx.listener(|view, _, window, cx| {
                             view.menu = None;
                             view.paste(&Paste, window, cx);
+                        })))
+                        .child(find.on_click(cx.listener(|view, _, window, cx| {
+                            view.open_find(&FindText, window, cx);
                         })))
                         .child(select_all.on_click(cx.listener(|view, _, window, cx| {
                             view.menu = None;
@@ -936,6 +1111,17 @@ impl TerminalView {
     ) -> ghostty_vt::error::Result<Layout> {
         let scrollbar = self.scrollbar(bounds);
         let link = self.link_underline(bounds, cell);
+        let matches = self
+            .find
+            .as_mut()
+            .and_then(|find| {
+                let matches = find.highlights(&self.term).ok();
+                if find.needs_frame() {
+                    window.request_animation_frame();
+                }
+                matches
+            })
+            .unwrap_or_default();
         let snapshot = self.render.update(&self.term)?;
         if snapshot.dirty()? == Dirty::Full {
             self.shaped.clear();
@@ -950,6 +1136,7 @@ impl TerminalView {
             rows: Vec::new(),
             cursor: None,
             selections: Vec::new(),
+            matches: Vec::new(),
             link,
             scrollbar,
             scrollbar_hitbox: None,
@@ -1044,6 +1231,20 @@ impl TerminalView {
                 });
             }
             y += 1;
+        }
+        let cols = self.term.cols()?;
+        for (start, end, active) in matches {
+            for row in start.y..=end.y {
+                let left = if row == start.y { start.x } else { 0 };
+                let right = if row == end.y { end.x + 1 } else { cols };
+                layout.matches.push((
+                    Bounds::new(
+                        at(row as u16, left),
+                        size(cell.width * f32::from(right - left), cell.height),
+                    ),
+                    active,
+                ));
+            }
         }
         self.shaped = shaped;
         snapshot.clean()?;
@@ -1192,10 +1393,13 @@ fn shape_row(
 
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(find) = &mut self.find {
+            find.advance(&self.term);
+        }
         let view = cx.entity();
         let painted = view.clone();
         let focused = self.focus.is_focused(window);
-        div()
+        let grid = div()
             .id("terminal")
             .track_focus(&self.focus)
             .key_context("Terminal")
@@ -1216,7 +1420,9 @@ impl Render for TerminalView {
                 MouseButton::Left,
                 cx.listener(|view, _, window, cx| view.focus.focus(window, cx)),
             )
-            .size_full()
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .px(PADDING)
             .pt(PADDING_TOP)
             .child(
@@ -1242,7 +1448,16 @@ impl Render for TerminalView {
                 )
                 .size_full(),
             )
-            .children(self.menu.map(|menu| self.render_menu(menu, window, cx)))
+            .children(self.menu.map(|menu| self.render_menu(menu, window, cx)));
+        div()
+            .id("terminal-view")
+            .key_context("TerminalView")
+            .on_action(cx.listener(Self::open_find))
+            .size_full()
+            .flex()
+            .flex_col()
+            .children(self.find.as_ref().map(|find| self.render_find(find, window, cx)))
+            .child(grid)
     }
 }
 
@@ -1280,6 +1495,7 @@ struct Layout {
     cursor: Option<Cursor>,
     /// What's selected, row by row.
     selections: Vec<Bounds<Pixels>>,
+    matches: Vec<(Bounds<Pixels>, bool)>,
     link: Vec<Bounds<Pixels>>,
     scrollbar: Option<Scrollbar>,
     scrollbar_hitbox: Option<Hitbox>,
@@ -1323,6 +1539,9 @@ impl Layout {
         }
         for bounds in &self.selections {
             window.paint_quad(fill(*bounds, theme::selection()));
+        }
+        for (bounds, active) in self.matches {
+            window.paint_quad(fill(bounds, hsla(0.12, 1., 0.5, if active { 0.65 } else { 0.30 })));
         }
         for (origin, row) in &self.rows {
             for (at, line) in &row.lines {

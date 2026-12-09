@@ -10,6 +10,7 @@ mod links;
 mod mouse;
 mod palette;
 mod protocol;
+mod search;
 mod selection;
 mod session;
 mod settings;
@@ -30,7 +31,9 @@ pub use crate::settings_view::{Dismissed, OpenSettings, SettingsView};
 
 use crate::app::{ActivateTab, CloseTab, MoveTabLeft, MoveTabRight, NewTab, NewTabOn, NextTab, PreviousTab};
 use crate::standalone::Standalone;
-use crate::terminal_view::{Clear, Copy, DecreaseFontSize, IncreaseFontSize, Paste, Reset, ResetFontSize, SelectAll};
+use crate::terminal_view::{
+    Clear, Copy, DecreaseFontSize, FindText, IncreaseFontSize, Paste, Reset, ResetFontSize, SelectAll,
+};
 use deskconn_ui::Quit;
 
 /// The window's app ID, by which a desktop knows the app, and finds its icon.
@@ -132,6 +135,7 @@ fn bind_keys(cx: &mut App) {
             KeyBinding::new("ctrl-shift-tab", PreviousTab, app),
             KeyBinding::new("cmd-shift-left", MoveTabLeft, app),
             KeyBinding::new("cmd-shift-right", MoveTabRight, app),
+            KeyBinding::new("cmd-f", FindText, Some("TerminalView")),
             KeyBinding::new("cmd-c", Copy, Some("Terminal")),
             KeyBinding::new("cmd-k", Clear, Some("Terminal")),
             KeyBinding::new("cmd-alt-k", Reset, Some("Terminal")),
@@ -159,6 +163,7 @@ fn bind_keys(cx: &mut App) {
             KeyBinding::new("ctrl-shift-pageup", MoveTabLeft, app),
             KeyBinding::new("ctrl-shift-pagedown", MoveTabRight, app),
             // The later bindings of an action are the ones menus show.
+            KeyBinding::new("ctrl-shift-f", FindText, Some("TerminalView")),
             KeyBinding::new("ctrl-insert", Copy, Some("Terminal")),
             KeyBinding::new("shift-insert", Paste, Some("Terminal")),
             KeyBinding::new("ctrl-shift-c", Copy, Some("Terminal")),
