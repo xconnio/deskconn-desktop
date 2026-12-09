@@ -3,9 +3,7 @@
 //! `TerminalApp` is the app, for a window to show: `run` shows it alone, in a window of its own,
 //! and other apps can show it among theirs, once they've called `init`.
 
-pub mod account;
 mod app;
-mod daemon;
 mod keys;
 mod links;
 mod mouse;
@@ -19,8 +17,6 @@ mod settings_view;
 mod standalone;
 mod terminal_view;
 mod theme;
-
-use std::sync::LazyLock;
 
 use gpui::{
     App, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions, point, prelude::*, px,
@@ -55,17 +51,9 @@ const DESKTOP_ENTRY: deskconn_ui::desktop::Entry = deskconn_ui::desktop::Entry {
     categories: "System;TerminalEmulator;",
 };
 
-/// The runtime the sessions' connections run on.
-pub fn runtime() -> &'static tokio::runtime::Runtime {
-    static RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .expect("start the async runtime")
-    });
-    &RUNTIME
-}
+/// The daemon, and the runtime the sessions' connections run on, which the apps share.
+use deskconn_daemon as daemon;
+pub use deskconn_daemon::{account, runtime};
 
 /// Runs the app alone, in a window of its own, until it's quit.
 pub fn run() {

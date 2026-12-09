@@ -1205,6 +1205,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "deskconn-daemon"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dirs",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "tokio",
+ "xconn",
+]
+
+[[package]]
 name = "deskconn-desktop"
 version = "0.4.5"
 dependencies = [
@@ -1225,6 +1238,7 @@ version = "0.4.5"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "deskconn-daemon",
  "deskconn-ui",
  "dirs",
  "futures",

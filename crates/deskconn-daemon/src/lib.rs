@@ -1,9 +1,11 @@
 //! The local deskconn daemon (`desk serve`), and the machines the CLI knows about.
 //!
 //! The daemon serves the CLI's realm on `~/.deskconn/deskconn.sock`. Its stream proxy opens a
-//! feature's stream to a machine on the daemon's persistent connection to it.
+//! feature's stream to a machine on the daemon's persistent connection to it, and its file
+//! proxy makes a call to a machine for us, end-to-end encrypted on the way.
 
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
@@ -12,9 +14,27 @@ use xconn::client::connect_anonymous;
 use xconn::rawsocket::BoxStream;
 use xconn::session::Session;
 
+pub mod account;
+
 const LOCAL_REALM: &str = "local.deskconn";
 const PROXY_STREAM: &str = "local.deskconn.proxy.stream";
+/// Calls a procedure of a machine with a JSON request, for its JSON result.
+const PROXY_FILE_OP: &str = "local.deskconn.proxy.file.op";
+/// Reads a file of a machine, in chunks.
+const PROXY_FILE_CAT: &str = "local.deskconn.proxy.file.cat";
 const TERMINAL_STREAM: &str = "com.deskconn.terminal.stream";
+
+/// The runtime the apps' connections run on.
+pub fn runtime() -> &'static tokio::runtime::Runtime {
+    static RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("start the async runtime")
+    });
+    &RUNTIME
+}
 
 /// A machine of the signed-in account.
 #[derive(Debug, Clone, Deserialize)]
@@ -47,8 +67,8 @@ pub fn config_dir() -> Result<PathBuf> {
 }
 
 /// The realm the daemon serves this machine itself by, attached or not, signed in or not: in
-/// process, with no connection out.
-const THIS_MACHINE_REALM: &str = "this-machine.deskconn";
+/// process, with no connection out. Only streams are opened on it, not calls.
+pub const THIS_MACHINE_REALM: &str = "this-machine.deskconn";
 /// What this machine is called when even its hostname can't be read.
 const THIS_MACHINE_LABEL: &str = "This machine";
 
@@ -211,6 +231,62 @@ impl Daemon {
     }
 }
 
+impl Daemon {
+    /// Calls procedure on the machine of realm with request, as JSON, for its result, as JSON.
+    /// The daemon encrypts the request and decrypts the result.
+    pub async fn call(&self, realm: &str, procedure: &str, request: &[u8]) -> Result<Vec<u8>> {
+        let result = self
+            .session
+            .call(PROXY_FILE_OP)
+            .arg(realm)
+            .arg(procedure)
+            .arg(request)
+            .await
+            .map_err(|e| anyhow!("{}", e.message))?;
+        if let Some(error) = result.error {
+            bail!("{}", describe(&error.uri, error.args.as_deref()));
+        }
+        match result.args.as_deref() {
+            Some([value, ..]) => bytes(value).context("the daemon returned no result"),
+            _ => bail!("the daemon returned no result"),
+        }
+    }
+
+    /// Reads the file at path on the machine of realm, whole.
+    pub async fn read_file(&self, realm: &str, path: &str) -> Result<Vec<u8>> {
+        let call = self
+            .session
+            .call(PROXY_FILE_CAT)
+            .arg(realm)
+            .arg(path)
+            .stream()
+            .await
+            .map_err(|e| anyhow!("{}", e.message))?;
+        let mut data = Vec::new();
+        while let Some(result) = call.receive().await.map_err(|e| anyhow!("{}", e.message))? {
+            if let Some(error) = result.error {
+                bail!("{}", describe(&error.uri, error.args.as_deref()));
+            }
+            // Each chunk comes as a progressive result, and the last result has none.
+            if result.details.get("progress") == Some(&Value::Bool(true))
+                && let Some([chunk, ..]) = result.args.as_deref()
+            {
+                data.extend(bytes(chunk).context("the daemon returned a chunk that isn't bytes")?);
+            }
+        }
+        Ok(data)
+    }
+}
+
+/// A value's bytes, if it has them.
+fn bytes(value: &Value) -> Option<Vec<u8>> {
+    match value {
+        Value::Bytes(bytes) => Some(bytes.0.clone()),
+        Value::Str(text) => Some(text.clone().into_bytes()),
+        _ => None,
+    }
+}
+
 /// An error's message when it has one, else its URI.
 pub(crate) fn describe(uri: &str, args: Option<&[Value]>) -> String {
     match args.and_then(|args| args.first()) {
@@ -245,7 +321,7 @@ mod tests {
 
     impl Dir {
         fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("deskconn-terminal-{name}-{}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!("deskconn-daemon-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             Self(dir)
