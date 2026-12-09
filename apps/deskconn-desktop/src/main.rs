@@ -35,6 +35,7 @@ fn main() {
     gpui_platform::application()
         .with_assets(deskconn_ui::Assets)
         .run(|cx: &mut App| {
+            deskconn_ui::zoom::init(cx);
             deskconn_terminal::init(cx);
             // Not Ctrl+B, which tmux and the shell have.
             cx.bind_keys([KeyBinding::new(
