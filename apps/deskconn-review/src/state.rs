@@ -30,6 +30,8 @@ pub struct State {
     pub terminal_height: Option<f32>,
     /// Whether a commit's description is shown over its changes, or only its subject.
     pub show_description: bool,
+    /// The list of commits and files' width, in pixels at the usual zoom, as it was dragged to.
+    pub files_width: Option<f32>,
 }
 
 impl State {
