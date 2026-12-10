@@ -1791,6 +1791,8 @@ impl ReviewApp {
             .relative()
             .w(rems_from_px(self.files_width))
             .h_full()
+            // A shade of its own, set apart from the diff's.
+            .bg(theme::panel())
             .border_r_1()
             .border_color(theme::border())
             .child(self.render_commits(opened, cx))
@@ -2014,13 +2016,22 @@ impl ReviewApp {
                     .id("review-commits")
                     .flex()
                     .flex_col()
-                    .h(height)
+                    .size_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.commits_scroll)
                     .p_1()
                     .children(rows),
             )
             .child(scrollbar(self.commits_scroll.clone(), &self.commits_scroll_drag));
+        let header = div()
+            .flex_none()
+            .px_3()
+            .pt_2p5()
+            .pb_1()
+            .text_xs()
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(theme::muted())
+            .child("Commits");
         // The divider below it, dragged to make it taller or shorter, and the files' list the
         // other way.
         let resizing = self.resizing.is_some();
@@ -2048,12 +2059,14 @@ impl ReviewApp {
                     .when(resizing, |line| line.h(px(3.)).bg(theme::muted()))
                     .group_hover("review-commits-divider", |line| line.h(px(3.)).bg(theme::muted())),
             );
-        // Shorter, when the terminal leaves too little room for it and the files.
+        // Shorter, when the terminal leaves too little room for it and the files: its header,
+        // list and divider.
         div()
             .flex()
             .flex_col()
             .flex_shrink(1.)
-            .min_h(rems_from_px(COMMITS_MIN_HEIGHT + 7.))
+            .min_h(rems_from_px(COMMITS_MIN_HEIGHT + 37.))
+            .child(header)
             .child(list)
             .child(divider)
     }
