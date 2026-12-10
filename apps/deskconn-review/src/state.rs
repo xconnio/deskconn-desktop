@@ -26,6 +26,8 @@ pub struct State {
     pub hidden: Vec<Noise>,
     /// The list of commits' height, in pixels at the usual zoom, as it was dragged to.
     pub commits_height: Option<f32>,
+    /// Whether a commit's description is shown over its changes, or only its subject.
+    pub show_description: bool,
 }
 
 impl State {

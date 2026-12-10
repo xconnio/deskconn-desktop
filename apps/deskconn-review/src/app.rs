@@ -2075,12 +2075,13 @@ fn hovered() -> Hsla {
 }
 
 /// The commit shown, over its changes, in a line: its subject, its ID, copied when it's
-/// clicked, who made it and when.
-fn render_commit(commit: &Commit, cx: &mut Context<ReviewApp>) -> AnyElement {
+/// clicked, who made it and when; and its description below, once it's opened.
+fn render_commit(commit: &Commit, show_description: bool, cx: &mut Context<ReviewApp>) -> AnyElement {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs() as i64);
     let sha = commit.sha.clone();
+    let has_description = !commit.body.trim().is_empty();
     let line = div()
         .flex()
         .items_center()
@@ -2121,17 +2122,62 @@ fn render_commit(commit: &Commit, cx: &mut Context<ReviewApp>) -> AnyElement {
                         .child(commit.short().to_owned()),
                 )
                 .child(format!("· {} · {}", commit.author, ago(now - commit.time))),
-        );
+        )
+        .when(has_description, |line| {
+            line.child(
+                div()
+                    .id("review-commit-description")
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_1()
+                    .h(rems_from_px(24.))
+                    .px_1p5()
+                    .rounded_md()
+                    .text_xs()
+                    .text_color(theme::muted())
+                    .hover(|toggle| toggle.bg(hovered()).text_color(theme::foreground()))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.show_description = !this.state.show_description;
+                        this.state.save();
+                        cx.notify();
+                    }))
+                    .child("Description")
+                    .child(
+                        svg()
+                            .path(if show_description {
+                                "icons/chevron-down.svg"
+                            } else {
+                                "icons/chevron-right.svg"
+                            })
+                            .size(rems_from_px(12.))
+                            .text_color(theme::muted()),
+                    ),
+            )
+        });
     div()
         .flex()
         .flex_col()
         .flex_none()
+        .gap_1p5()
         .px_4()
         .py_1p5()
         .border_b_1()
         .border_color(theme::border())
         .bg(theme::titlebar())
         .child(line)
+        .when(has_description && show_description, |details| {
+            details.child(
+                div()
+                    .id("review-commit-body")
+                    .max_h(rems_from_px(180.))
+                    .pb_1p5()
+                    .overflow_y_scroll()
+                    .text_sm()
+                    .text_color(theme::foreground().opacity(0.8))
+                    .child(commit.body.trim().to_owned()),
+            )
+        })
         .into_any_element()
 }
 
@@ -2339,7 +2385,12 @@ impl Render for ReviewApp {
                         .flex_1()
                         .min_w_0()
                         .h_full()
-                        .children(opened.commit.as_ref().map(|commit| render_commit(commit, cx)))
+                        .children(
+                            opened
+                                .commit
+                                .as_ref()
+                                .map(|commit| render_commit(commit, self.state.show_description, cx)),
+                        )
                         .child(div().flex().flex_1().min_h_0().child(self.render_change(opened, cx))),
                 )
                 .into_any_element(),

@@ -135,6 +135,8 @@ pub struct Commit {
     /// The commit it follows, its first parent: none for the first.
     pub parent: Option<String>,
     pub subject: String,
+    /// What its message says after the subject, if anything.
+    pub body: String,
     pub author: String,
     /// When it was made, in seconds since 1970.
     pub time: i64,
@@ -410,6 +412,7 @@ fn commits(log: GitLog, branch: GitBranch) -> Commits {
             parent: commit.parents.into_iter().next(),
             sha: commit.sha,
             subject: commit.subject,
+            body: commit.body.trim().to_owned(),
             author: commit.author.name,
             time: commit.time,
         })
@@ -464,6 +467,8 @@ struct GitCommit {
     time: i64,
     #[serde(default)]
     subject: String,
+    #[serde(default)]
+    body: String,
 }
 
 #[derive(Deserialize)]
@@ -792,7 +797,7 @@ mod tests {
         let log: GitLog = serde_json::from_str(
             r#"{"commits": [
                 {"sha": "aaaaaaaaaa", "parents": ["bbbb", "cccc"], "author": {"name": "Ada"},
-                 "time": 1700000000, "subject": "Fix: it"},
+                 "time": 1700000000, "subject": "Fix: it", "body": "Because.\n\nMore.\n"},
                 {"sha": "bbbb", "parents": [], "author": {"name": "Bo"}, "time": 1600000000, "subject": "First"}
             ], "more": true}"#,
         )
@@ -805,7 +810,10 @@ mod tests {
             panic!("two commits weren't listed");
         };
         assert_eq!((first.short(), first.parent.as_deref()), ("aaaaaaa", Some("bbbb")));
-        assert_eq!(first.author, "Ada");
+        assert_eq!(
+            (first.author.as_str(), first.body.as_str()),
+            ("Ada", "Because.\n\nMore.")
+        );
         assert_eq!((second.parent.as_deref(), second.time), (None, 1600000000));
         assert_eq!((first.on_branch, second.on_branch), (true, false));
 
