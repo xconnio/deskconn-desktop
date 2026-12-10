@@ -14,24 +14,37 @@ use deskconn_daemon::{self as daemon, Machine};
 use deskconn_ui::scrollbar::{ScrollbarDrag, horizontal_scrollbar, scrollbar};
 use deskconn_ui::theme;
 use deskconn_ui::widgets::{button, tooltip};
-use deskconn_ui::zoom::rems_from_px;
+use deskconn_ui::zoom::{rems_from_px, to_pixels};
 use futures::{StreamExt, stream};
 use gpui::Rems;
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable, Hsla, KeyDownEvent,
     ListHorizontalSizingBehavior, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, ScrollStrategy, SharedString,
-    Subscription, TextStyle, UniformListScrollHandle, Window, actions, anchored, canvas, deferred, div, prelude::*, px,
-    svg, uniform_list,
+    Subscription, Task, TextStyle, UniformListScrollHandle, Window, actions, anchored, canvas, deferred, div,
+    prelude::*, px, svg, uniform_list,
 };
 
 use crate::diff::Kind;
 use crate::field::Field;
 use crate::noise::Noise;
 use crate::picker::{FolderPicker, PickerEvent};
+use crate::selection::{Pos, Selection};
 use crate::source::{Content, Entry, Repository, Status};
 use crate::state::{Repo, State};
 
-actions!(review, [Refresh, NextFile, PreviousFile, EditPath, OpenRepository]);
+actions!(
+    review,
+    [
+        Refresh,
+        NextFile,
+        PreviousFile,
+        EditPath,
+        OpenRepository,
+        CopySelection,
+        SelectAll,
+        ClearSelection
+    ]
+);
 
 /// The font diffs are shown in: the terminal's, which DeskConn loads.
 const CODE_FONT: &str = "JetBrains Mono";
@@ -105,6 +118,14 @@ pub struct ReviewApp {
     hidden_count: usize,
     /// The file shown.
     selected: Option<Entry>,
+    /// What's selected of the shown file's diff, and of which file.
+    diff_selection: Option<(String, Selection)>,
+    /// Whether a press in the diff is being dragged, selecting; where the mouse last was, for a
+    /// drag past the top or bottom to go on scrolling; and whether it's scrolling.
+    diff_dragging: bool,
+    diff_mouse: gpui::Point<Pixels>,
+    diff_autoscrolling: bool,
+    diff_autoscroll: Task<()>,
     hidden: HashSet<Noise>,
     state: State,
     machine_menu: bool,
@@ -145,6 +166,11 @@ impl ReviewApp {
             rows: Rc::default(),
             hidden_count: 0,
             selected: None,
+            diff_selection: None,
+            diff_dragging: false,
+            diff_mouse: gpui::Point::default(),
+            diff_autoscrolling: false,
+            diff_autoscroll: Task::ready(()),
             hidden: state.hidden.iter().copied().collect(),
             state,
             machine_menu: false,
@@ -283,6 +309,8 @@ impl ReviewApp {
         self.generation += 1;
         let generation = self.generation;
         self.machine_menu = false;
+        // Its offsets would be into the text as it was.
+        self.diff_selection = None;
         let repo = Repo {
             realm: machine.realm.clone(),
             path: self.path.clone(),
@@ -653,6 +681,179 @@ impl ReviewApp {
             _ => field.select_all(),
         }
         cx.notify();
+    }
+
+    /// The diff shown, if it's text.
+    fn shown_diff(&self) -> Option<(String, Rc<Content>)> {
+        let entry = self.selected.as_ref()?;
+        let content = self.opened()?.contents.get(&entry.path)?.clone();
+        matches!(content.as_ref(), Content::Text(_)).then(|| (entry.path.clone(), content))
+    }
+
+    /// The place in the shown diff nearest position: its line by the rows' height and how far
+    /// it's scrolled, and its character by where the code's text is.
+    fn diff_position(&self, position: gpui::Point<Pixels>, window: &Window) -> Option<Pos> {
+        let (_, content) = self.shown_diff()?;
+        let Content::Text(diff) = content.as_ref() else {
+            return None;
+        };
+        let handle = self.scroll.0.borrow().base_handle.clone();
+        let (bounds, offset) = (handle.bounds(), handle.offset());
+        let row = to_pixels(LINE_HEIGHT, window);
+        let y = position.y - bounds.top() - offset.y;
+        let line = ((y / row).floor().max(0.) as usize).min(diff.lines.len().checked_sub(1)?);
+        // Past the line numbers and the sign.
+        let x = position.x - bounds.left() - offset.x - to_pixels(rems_from_px(112.), window);
+        let text = &diff.lines[line].text;
+        let col = if x <= px(0.) || diff.lines[line].kind == Kind::Skipped {
+            0
+        } else {
+            let run = gpui::TextRun {
+                len: text.len(),
+                font: gpui::font(CODE_FONT),
+                color: theme::foreground(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let size = to_pixels(CODE_SIZE, window);
+            window
+                .text_system()
+                .shape_line(text.clone(), size, &[run], None)
+                .closest_index_for_x(x)
+        };
+        Some(Pos { line, col })
+    }
+
+    /// A press in the diff: it places where a drag from it selects, or, as in any text, extends
+    /// the selection with Shift, selects a word with a double click and a line with a triple.
+    fn diff_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+        let (Some((path, content)), Some(pos)) = (self.shown_diff(), self.diff_position(event.position, window)) else {
+            return;
+        };
+        let Content::Text(diff) = content.as_ref() else { return };
+        let current = self
+            .diff_selection
+            .as_ref()
+            .filter(|(selected, _)| *selected == path)
+            .map(|(_, selection)| *selection);
+        self.diff_dragging = event.click_count == 1;
+        let selection = match event.click_count {
+            1 => match current {
+                Some(current) if event.modifiers.shift => Selection {
+                    anchor: current.anchor,
+                    head: pos,
+                },
+                _ => Selection::at(pos),
+            },
+            2 => Selection::word(&diff.lines, pos),
+            _ => Selection::line(&diff.lines, pos.line),
+        };
+        self.diff_selection = Some((path, selection));
+        cx.notify();
+    }
+
+    /// The mouse moved while a press in the diff is dragged, anywhere in the window: the selection
+    /// goes to it, and past the top or bottom, the diff scrolls on, for as long as it's there.
+    fn drag_diff(&mut self, position: gpui::Point<Pixels>, pressed: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !pressed {
+            self.diff_dragging = false;
+            cx.notify();
+            return;
+        }
+        self.diff_mouse = position;
+        self.select_to_mouse(window, cx);
+        if self.diff_autoscrolling || self.scroll_past().is_none() {
+            return;
+        }
+        self.diff_autoscrolling = true;
+        self.diff_autoscroll = cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(16))
+                    .await;
+                let going = this.update_in(cx, |this, window, cx| this.autoscroll_diff(window, cx));
+                if !matches!(going, Ok(true)) {
+                    break;
+                }
+            }
+        });
+    }
+
+    /// How far the mouse is past the diff's top, as less than zero, or its bottom.
+    fn scroll_past(&self) -> Option<Pixels> {
+        let bounds = self.scroll.0.borrow().base_handle.bounds();
+        let y = self.diff_mouse.y;
+        if y < bounds.top() {
+            Some(y - bounds.top())
+        } else if y > bounds.bottom() {
+            Some(y - bounds.bottom())
+        } else {
+            None
+        }
+    }
+
+    /// Scrolls the diff a step toward the mouse while it's dragged past the top or bottom, the
+    /// further past the faster; whether to go on.
+    fn autoscroll_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let past = self.scroll_past().filter(|_| self.diff_dragging);
+        let Some(past) = past else {
+            self.diff_autoscrolling = false;
+            return false;
+        };
+        let handle = self.scroll.0.borrow().base_handle.clone();
+        let (offset, most) = (handle.offset(), handle.max_offset().y);
+        let step = (past / 3.).clamp(px(-60.), px(60.));
+        let step = if step.abs() < px(2.) {
+            px(2.) * step.signum()
+        } else {
+            step
+        };
+        let y = (offset.y - step).clamp(-most, px(0.));
+        if y != offset.y {
+            handle.set_offset(gpui::point(offset.x, y));
+        }
+        self.select_to_mouse(window, cx);
+        true
+    }
+
+    /// The selection's end to where the mouse is.
+    fn select_to_mouse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pos = self.diff_position(self.diff_mouse, window);
+        if let (Some(pos), Some((_, selection))) = (pos, self.diff_selection.as_mut()) {
+            selection.head = pos;
+            cx.notify();
+        }
+    }
+
+    /// Copies what's selected of the diff, as a diff, for pasting where it's to be read.
+    fn copy_selection(&mut self, _: &CopySelection, _: &mut Window, cx: &mut Context<Self>) {
+        let Some((path, content)) = self.shown_diff() else {
+            return;
+        };
+        let Content::Text(diff) = content.as_ref() else { return };
+        let Some((_, selection)) = self.diff_selection.as_ref().filter(|(selected, _)| *selected == path) else {
+            return;
+        };
+        if !selection.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(selection.copied(&diff.lines)));
+        }
+    }
+
+    fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        let Some((path, content)) = self.shown_diff() else {
+            return;
+        };
+        let Content::Text(diff) = content.as_ref() else { return };
+        self.diff_selection = Some((path, Selection::all(&diff.lines)));
+        cx.notify();
+    }
+
+    fn clear_selection(&mut self, _: &ClearSelection, _: &mut Window, cx: &mut Context<Self>) {
+        if self.diff_selection.take().is_some() {
+            cx.notify();
+        }
     }
 
     /// Ends editing the path, loading it if it's to be.
@@ -1356,11 +1557,29 @@ impl ReviewApp {
                     let count = diff.lines.len();
                     let longest = diff.longest;
                     let content = content.clone();
+                    let selection = self
+                        .diff_selection
+                        .as_ref()
+                        .filter(|(path, _)| *path == entry.path)
+                        .map(|(_, selection)| *selection);
                     uniform_list("review-diff", count, move |range, _, _| {
                         let Content::Text(diff) = content.as_ref() else {
                             return Vec::new();
                         };
-                        diff.lines[range].iter().map(render_line).collect()
+                        let start = range.start;
+                        diff.lines[range]
+                            .iter()
+                            .enumerate()
+                            .map(|(at, line)| {
+                                let at = start + at;
+                                let selected = selection.and_then(|selection| {
+                                    let (from, to) = selection.on_line(at, line.text.len())?;
+                                    // Selected on to the next line, its line break too.
+                                    Some((from, to, at < selection.range().1.line, selection.has_sign(at)))
+                                });
+                                render_line(line, selected)
+                            })
+                            .collect()
                     })
                     .track_scroll(&self.scroll)
                     .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
@@ -1388,6 +1607,39 @@ impl ReviewApp {
                     .relative()
                     .flex_1()
                     .min_h_0()
+                    .cursor_text()
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::diff_mouse_down))
+                    // A drag goes on wherever the mouse goes in the window, past the diff too.
+                    .when(self.diff_dragging, |diff| {
+                        let view = cx.entity();
+                        diff.child(
+                            canvas(
+                                |_, _, _| {},
+                                move |_, _, window, _| {
+                                    let moved = view.clone();
+                                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                                        if phase == gpui::DispatchPhase::Bubble {
+                                            let pressed = event.pressed_button == Some(MouseButton::Left);
+                                            moved.update(cx, |this, cx| {
+                                                this.drag_diff(event.position, pressed, window, cx)
+                                            });
+                                        }
+                                    });
+                                    let released = view.clone();
+                                    window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, _, cx| {
+                                        if phase == gpui::DispatchPhase::Bubble && event.button == MouseButton::Left {
+                                            released.update(cx, |this, cx| {
+                                                this.diff_dragging = false;
+                                                cx.notify();
+                                            });
+                                        }
+                                    });
+                                },
+                            )
+                            .absolute()
+                            .size_0(),
+                        )
+                    })
                     .child(body)
                     .child(scrollbar(self.scroll.0.borrow().base_handle.clone(), &self.scroll_drag))
                     .child(horizontal_scrollbar(
@@ -1476,8 +1728,9 @@ fn message(text: &str) -> AnyElement {
 }
 
 /// A line of a diff: its numbers in the old file and the new, and its text, on green where it's
-/// added and red where it's removed.
-fn render_line(line: &crate::diff::Line) -> AnyElement {
+/// added and red where it's removed; with what's selected of it: from and to in its text,
+/// whether its line break is, and whether its sign is.
+fn render_line(line: &crate::diff::Line, selected: Option<(usize, usize, bool, bool)>) -> AnyElement {
     // A changed line's colors: its sign's, its gutter's and its own, for added lines green and
     // removed ones red, clear against the dark background as GitHub's are.
     let changed = match line.kind {
@@ -1519,7 +1772,11 @@ fn render_line(line: &crate::diff::Line) -> AnyElement {
             .w_full()
             .h(LINE_HEIGHT)
             .pl(rems_from_px(112.))
-            .bg(theme::titlebar())
+            .bg(if selected.is_some() {
+                theme::selection()
+            } else {
+                theme::titlebar()
+            })
             .text_color(theme::muted())
             .child(label)
             .into_any_element();
@@ -1555,9 +1812,28 @@ fn render_line(line: &crate::diff::Line) -> AnyElement {
                 .w(rems_from_px(16.))
                 .font_weight(gpui::FontWeight::BOLD)
                 .text_color(changed.map_or(theme::muted(), |(sign, _, _)| sign))
+                // Copied with the line, when it's selected whole, so selected with it.
+                .when(selected.is_some_and(|(_, _, _, sign)| sign), |sign| {
+                    sign.bg(theme::selection())
+                })
                 .child(marker),
         )
-        .child(div().pr_4().text_color(theme::foreground()).child(line.text.clone()))
+        .child(div().pr_4().text_color(theme::foreground()).map(|text| match selected {
+            None => text.child(line.text.clone()),
+            Some((from, to, line_break, _)) => {
+                // The line break, as a space's width at the end.
+                let (shown, to) = if line_break && to == line.text.len() {
+                    (SharedString::from(format!("{} ", line.text)), to + 1)
+                } else {
+                    (line.text.clone(), to)
+                };
+                let highlight = gpui::HighlightStyle {
+                    background_color: Some(theme::selection()),
+                    ..Default::default()
+                };
+                text.child(gpui::StyledText::new(shown).with_highlights([(from..to, highlight)]))
+            }
+        }))
         .into_any_element()
 }
 
@@ -1602,6 +1878,9 @@ impl Render for ReviewApp {
                     .on_action(cx.listener(Self::previous_file))
                     .on_action(cx.listener(Self::edit_path))
                     .on_action(cx.listener(Self::open_picker))
+                    .on_action(cx.listener(Self::copy_selection))
+                    .on_action(cx.listener(Self::select_all))
+                    .on_action(cx.listener(Self::clear_selection))
                     .size_full()
                     .child(body),
             )

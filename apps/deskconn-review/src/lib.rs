@@ -10,6 +10,7 @@ mod diff;
 mod field;
 mod noise;
 mod picker;
+mod selection;
 mod source;
 mod state;
 
@@ -17,21 +18,24 @@ use gpui::{App, KeyBinding};
 
 pub use crate::app::ReviewApp;
 
-use crate::app::{EditPath, NextFile, OpenRepository, PreviousFile, Refresh};
+use crate::app::{ClearSelection, CopySelection, EditPath, NextFile, OpenRepository, PreviousFile, Refresh, SelectAll};
 
 /// Readies the app to be shown: its keys. Its assets need `deskconn_ui::Assets`.
 pub fn init(cx: &mut App) {
     let app = Some("ReviewApp");
-    let (refresh, edit_path, open) = if cfg!(target_os = "macos") {
-        ("cmd-r", "cmd-l", "cmd-o")
+    let (refresh, edit_path, open, copy, select_all) = if cfg!(target_os = "macos") {
+        ("cmd-r", "cmd-l", "cmd-o", "cmd-c", "cmd-a")
     } else {
-        ("ctrl-r", "ctrl-l", "ctrl-o")
+        ("ctrl-r", "ctrl-l", "ctrl-o", "ctrl-c", "ctrl-a")
     };
     cx.bind_keys([
         KeyBinding::new("f5", Refresh, app),
         KeyBinding::new(refresh, Refresh, app),
         KeyBinding::new(edit_path, EditPath, app),
         KeyBinding::new(open, OpenRepository, app),
+        KeyBinding::new(copy, CopySelection, app),
+        KeyBinding::new(select_all, SelectAll, app),
+        KeyBinding::new("escape", ClearSelection, app),
         KeyBinding::new("down", NextFile, app),
         KeyBinding::new("j", NextFile, app),
         KeyBinding::new("up", PreviousFile, app),
