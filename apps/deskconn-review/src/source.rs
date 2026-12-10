@@ -1,5 +1,5 @@
-//! A repository's uncommitted changes, as against its last commit, through the daemon's git and
-//! file procedures: on this machine as on the others.
+//! A repository's uncommitted changes, as against its last commit, or a commit's, as against the
+//! one before it, through the daemon's git and file procedures: on this machine as on the others.
 //!
 //! Only what's changed is listed at first, with a new folder as one entry, as `git status` lists
 //! it: a new folder's files are listed when it's opened, a level at a time, and a file's changes
@@ -22,8 +22,13 @@ use crate::noise::{self, Noise};
 const MAX_FILE: usize = 2 * 1024 * 1024;
 /// How many folders are listed from a machine at once.
 const LISTS_AT_ONCE: usize = 8;
+/// How many commits are listed at a time: the latest, and then more as they're asked for.
+pub const COMMITS: usize = 50;
 
 const GIT_STATUS: &str = "com.deskconn.git.status";
+const GIT_LOG: &str = "com.deskconn.git.log";
+const GIT_BRANCH: &str = "com.deskconn.git.branch";
+const GIT_COMMIT_FILES: &str = "com.deskconn.git.commit_files";
 const GIT_SHOW: &str = "com.deskconn.git.show";
 const FILE_BROWSE: &str = "com.deskconn.file.browse";
 
@@ -123,6 +128,36 @@ impl Content {
     }
 }
 
+/// A commit, as the list of them shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Commit {
+    pub sha: String,
+    /// The commit it follows, its first parent: none for the first.
+    pub parent: Option<String>,
+    pub subject: String,
+    pub author: String,
+    /// When it was made, in seconds since 1970.
+    pub time: i64,
+    /// Whether it's on the branch checked out but not on the one it's to go into, as a branch's
+    /// own commits are.
+    pub on_branch: bool,
+}
+
+impl Commit {
+    pub fn short(&self) -> &str {
+        &self.sha[..self.sha.len().min(7)]
+    }
+}
+
+/// The latest commits, and the branch the checked-out one is to go into, if it's another.
+#[derive(Clone, Debug, Default)]
+pub struct Commits {
+    pub list: Vec<Commit>,
+    pub base: Option<String>,
+    /// Whether there are more, older ones, to be listed.
+    pub more: bool,
+}
+
 /// A repository opened on its machine: where it is, and the connection to read it through.
 pub struct Repository {
     machine: Machine,
@@ -183,9 +218,44 @@ impl Repository {
         Ok(entries)
     }
 
-    /// A file's changes.
-    pub async fn read(&self, entry: &Entry) -> Content {
-        match self.read_uncommitted(entry).await {
+    /// The latest commits, the last first, but for the first skip of them.
+    pub async fn commits(&self, skip: usize) -> Result<Commits> {
+        let (log, branch) = future::join(
+            self.call::<GitLog>(
+                GIT_LOG,
+                serde_json::json!({ "path": self.root, "skip": skip, "limit": COMMITS }),
+            ),
+            self.call::<GitBranch>(GIT_BRANCH, serde_json::json!({ "path": self.root })),
+        )
+        .await;
+        // Without the branch they're to go into, they're listed all the same, none marked.
+        Ok(commits(log?, branch.unwrap_or_default()))
+    }
+
+    /// The files a commit changed.
+    pub async fn commit_files(&self, commit: &Commit) -> Result<Vec<Entry>> {
+        let changed: GitCommitFiles = self
+            .call(
+                GIT_COMMIT_FILES,
+                serde_json::json!({ "path": self.root, "sha": commit.sha }),
+            )
+            .await?;
+        let mut entries: Vec<Entry> = changed
+            .files
+            .into_iter()
+            .map(|file| changed_entry(&self.root, &file))
+            .collect();
+        entries.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(entries)
+    }
+
+    /// A file's changes: uncommitted, or a commit's when there's one.
+    pub async fn read(&self, entry: &Entry, commit: Option<&Commit>) -> Content {
+        let read = match commit {
+            Some(commit) => self.read_commit(entry, commit).await,
+            None => self.read_uncommitted(entry).await,
+        };
+        match read {
             Ok((old, new)) => compare(old, new),
             Err(err) => Content::Unreadable(format!("{err:#}")),
         }
@@ -197,7 +267,10 @@ impl Repository {
             match entry.status {
                 Status::Added | Status::Untracked => Ok(Side::Absent),
                 // Absent for a repository without commits yet, as the daemon tells.
-                _ => self.show(entry.old_path.as_deref().unwrap_or(&entry.path)).await,
+                _ => {
+                    self.show("HEAD", entry.old_path.as_deref().unwrap_or(&entry.path))
+                        .await
+                }
             }
         };
         let new = async {
@@ -217,10 +290,33 @@ impl Repository {
         future::try_join(old, new).await
     }
 
-    /// A file, by its path in the repository, as it was last committed.
-    async fn show(&self, file: &str) -> Result<Side> {
+    /// A file as it was before a commit and as the commit left it.
+    async fn read_commit(&self, entry: &Entry, commit: &Commit) -> Result<(Side, Side)> {
+        let old = async {
+            match (&commit.parent, entry.status) {
+                (Some(parent), Status::Modified | Status::Deleted | Status::Renamed) => {
+                    self.show(parent, entry.old_path.as_deref().unwrap_or(&entry.path))
+                        .await
+                }
+                _ => Ok(Side::Absent),
+            }
+        };
+        let new = async {
+            match entry.status {
+                Status::Deleted => Ok(Side::Absent),
+                _ => self.show(&commit.sha, &entry.path).await,
+            }
+        };
+        future::try_join(old, new).await
+    }
+
+    /// A file, by its path in the repository, as it is in a commit.
+    async fn show(&self, rev: &str, file: &str) -> Result<Side> {
         let shown: GitShow = self
-            .call(GIT_SHOW, serde_json::json!({ "path": self.root, "file": file }))
+            .call(
+                GIT_SHOW,
+                serde_json::json!({ "path": self.root, "rev": rev, "file": file }),
+            )
             .await?;
         Ok(if !shown.exists {
             Side::Absent
@@ -302,6 +398,30 @@ fn is_binary(data: &[u8]) -> bool {
     data[..data.len().min(8000)].contains(&0)
 }
 
+/// The commits listed, each marked as the branch's own or not, and the branch they're to go
+/// into: only a branch of its own has one, checked out on it the branch is the base.
+fn commits(log: GitLog, branch: GitBranch) -> Commits {
+    let own: HashSet<&str> = branch.commits.iter().map(String::as_str).collect();
+    let list: Vec<Commit> = log
+        .commits
+        .into_iter()
+        .map(|commit| Commit {
+            on_branch: own.contains(commit.sha.as_str()),
+            parent: commit.parents.into_iter().next(),
+            sha: commit.sha,
+            subject: commit.subject,
+            author: commit.author.name,
+            time: commit.time,
+        })
+        .collect();
+    let base = Some(branch.base).filter(|base| !base.is_empty() && list.iter().any(|commit| commit.on_branch));
+    Commits {
+        list,
+        base,
+        more: log.more,
+    }
+}
+
 /// A list from the daemon, which sends an empty one as null, as Go does.
 fn null_as_empty<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     deserializer: D,
@@ -324,6 +444,48 @@ struct GitStatusEntry {
     status: String,
     #[serde(default)]
     old_path: String,
+}
+
+#[derive(Deserialize)]
+struct GitLog {
+    #[serde(default, deserialize_with = "null_as_empty")]
+    commits: Vec<GitCommit>,
+    #[serde(default)]
+    more: bool,
+}
+
+#[derive(Deserialize)]
+struct GitCommit {
+    sha: String,
+    #[serde(default, deserialize_with = "null_as_empty")]
+    parents: Vec<String>,
+    author: GitPerson,
+    #[serde(default)]
+    time: i64,
+    #[serde(default)]
+    subject: String,
+}
+
+#[derive(Deserialize)]
+struct GitPerson {
+    #[serde(default)]
+    name: String,
+}
+
+#[derive(Deserialize, Default)]
+struct GitBranch {
+    /// The branch it's to go into, by its short name.
+    #[serde(default)]
+    base: String,
+    /// The commits on the branch checked out but not on the base.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    commits: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct GitCommitFiles {
+    #[serde(default, deserialize_with = "null_as_empty")]
+    files: Vec<GitStatusEntry>,
 }
 
 #[derive(Deserialize)]
@@ -623,6 +785,36 @@ mod tests {
         assert_eq!(sorted.untracked["/r"], ["build"]);
         assert_eq!(sorted.untracked["/r/src"], ["src/notes.txt"]);
         assert_eq!(sorted.ignored, HashSet::from(["target".to_owned()]));
+    }
+
+    #[test]
+    fn marks_a_branchs_own_commits() {
+        let log: GitLog = serde_json::from_str(
+            r#"{"commits": [
+                {"sha": "aaaaaaaaaa", "parents": ["bbbb", "cccc"], "author": {"name": "Ada"},
+                 "time": 1700000000, "subject": "Fix: it"},
+                {"sha": "bbbb", "parents": [], "author": {"name": "Bo"}, "time": 1600000000, "subject": "First"}
+            ], "more": true}"#,
+        )
+        .unwrap();
+        let branch: GitBranch = serde_json::from_str(r#"{"base": "origin/main", "commits": ["aaaaaaaaaa"]}"#).unwrap();
+        let listed = commits(log, branch);
+        assert!(listed.more);
+        assert_eq!(listed.base.as_deref(), Some("origin/main"));
+        let [first, second] = &listed.list[..] else {
+            panic!("two commits weren't listed");
+        };
+        assert_eq!((first.short(), first.parent.as_deref()), ("aaaaaaa", Some("bbbb")));
+        assert_eq!(first.author, "Ada");
+        assert_eq!((second.parent.as_deref(), second.time), (None, 1600000000));
+        assert_eq!((first.on_branch, second.on_branch), (true, false));
+
+        // On the base itself, there's no branch of its own.
+        let log: GitLog =
+            serde_json::from_str(r#"{"commits": [{"sha": "bbbb", "author": {"name": "Bo"}, "subject": "First"}]}"#)
+                .unwrap();
+        let branch: GitBranch = serde_json::from_str(r#"{"base": "origin/main", "commits": null}"#).unwrap();
+        assert_eq!(commits(log, branch).base, None);
     }
 
     #[test]

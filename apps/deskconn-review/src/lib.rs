@@ -18,7 +18,10 @@ use gpui::{App, KeyBinding};
 
 pub use crate::app::ReviewApp;
 
-use crate::app::{ClearSelection, CopySelection, EditPath, NextFile, OpenRepository, PreviousFile, Refresh, SelectAll};
+use crate::app::{
+    ClearSelection, CopySelection, EditPath, NextCommit, NextFile, OpenRepository, PreviousCommit, PreviousFile,
+    Refresh, SelectAll,
+};
 
 /// Readies the app to be shown: its keys. Its assets need `deskconn_ui::Assets`.
 pub fn init(cx: &mut App) {
@@ -40,5 +43,10 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("j", NextFile, app),
         KeyBinding::new("up", PreviousFile, app),
         KeyBinding::new("k", PreviousFile, app),
+        // Older and newer commits, as the list has them, the latest first.
+        KeyBinding::new("]", NextCommit, app),
+        KeyBinding::new("alt-down", NextCommit, app),
+        KeyBinding::new("[", PreviousCommit, app),
+        KeyBinding::new("alt-up", PreviousCommit, app),
     ]);
 }
