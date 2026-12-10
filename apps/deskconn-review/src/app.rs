@@ -457,8 +457,9 @@ impl ReviewApp {
             .h(rems_from_px(30.))
             .pl_3()
             .pr_1()
+            .relative()
             .border_t_1()
-            .border_color(if resizing { theme::selection() } else { theme::border() })
+            .border_color(if resizing { theme::selection() } else { separator() })
             .bg(theme::titlebar())
             .text_xs()
             .text_color(theme::muted())
@@ -491,6 +492,7 @@ impl ReviewApp {
                         .tooltip(tooltip(format!("Hide the Terminal ({shortcut})")))
                         .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(&ToggleTerminal, window, cx))),
                 )
+                .hover(|bar| bar.border_color(theme::selection()))
                 .cursor_row_resize()
                 .on_mouse_down(
                     MouseButton::Left,
@@ -1800,7 +1802,6 @@ impl ReviewApp {
             .h_full()
             // A shade of its own, set apart from the diff's.
             .bg(theme::panel())
-            .border_r_1()
             .border_color(theme::border())
             .child(self.render_commits(opened, cx))
             .child(
@@ -1870,10 +1871,13 @@ impl ReviewApp {
                     )
                     .child(
                         div()
-                            .w(px(2.))
+                            .w(px(1.))
                             .h_full()
-                            .when(self.files_resizing.is_some(), |line| line.bg(theme::selection()))
-                            .group_hover("review-files-edge", |line| line.bg(theme::selection())),
+                            .bg(separator())
+                            .when(self.files_resizing.is_some(), |line| {
+                                line.w(px(3.)).bg(theme::selection())
+                            })
+                            .group_hover("review-files-edge", |line| line.w(px(3.)).bg(theme::selection())),
                     ),
             )
             .when(self.hidden_count > 0, |files| {
@@ -2406,6 +2410,11 @@ fn hint() -> AnyElement {
         .text_color(theme::muted())
         .child("Path to a git repository, as ~/src/project")
         .into_any_element()
+}
+
+/// A line between parts to drag, clear against the panels on either side.
+fn separator() -> Hsla {
+    theme::foreground().opacity(0.16)
 }
 
 /// What's picked in a list, and what the mouse is on: the text's color, faintly, so that it
