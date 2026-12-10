@@ -68,8 +68,12 @@ const TERMINAL_MIN_HEIGHT: f32 = 80.;
 const REVIEW_MIN_HEIGHT: f32 = 200.;
 /// How long the sessions of the terminals are waited on to end, as the app goes.
 const QUIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
-/// The list of commits and files' width.
-const FILES_WIDTH: Rems = rems_from_px(300.);
+/// The list of commits and files' width at first, the least and most it's dragged to, in
+/// pixels at the usual zoom, and the least room it leaves the diff.
+const FILES_WIDTH: f32 = 300.;
+const FILES_MIN_WIDTH: f32 = 200.;
+const FILES_MAX_WIDTH: f32 = 800.;
+const DIFF_MIN_WIDTH: f32 = 320.;
 /// A row's height.
 const ROW_HEIGHT: Rems = rems_from_px(30.);
 /// How far each folder's files are indented beyond it.
@@ -189,6 +193,10 @@ pub struct ReviewApp {
     /// dragged, where the drag started and the height then.
     terminal_height: f32,
     terminal_resizing: Option<(Pixels, f32)>,
+    /// The list of commits and files' width, in pixels at the usual zoom; and, while its edge
+    /// is dragged, where the drag started and the width then.
+    files_width: f32,
+    files_resizing: Option<(Pixels, f32)>,
     /// The reads ahead, stopped when the changes are loaded again.
     reads: Vec<tokio::task::JoinHandle<()>>,
 }
@@ -200,6 +208,10 @@ impl ReviewApp {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = State::load();
         let commits_height = state.commits_height.unwrap_or(COMMITS_HEIGHT).max(COMMITS_MIN_HEIGHT);
+        let files_width = state
+            .files_width
+            .unwrap_or(FILES_WIDTH)
+            .clamp(FILES_MIN_WIDTH, FILES_MAX_WIDTH);
         let terminal_height = state
             .terminal_height
             .unwrap_or(TERMINAL_HEIGHT)
@@ -244,6 +256,8 @@ impl ReviewApp {
             terminal_label: Default::default(),
             terminal_height,
             terminal_resizing: None,
+            files_width,
+            files_resizing: None,
             reads: Vec::new(),
         };
         match daemon::config_dir().and_then(|dir| Ok((daemon::machines(&dir)?, dir))) {
@@ -373,6 +387,32 @@ impl ReviewApp {
         let height = (height - (y - from) / px(1.) / scale).clamp(TERMINAL_MIN_HEIGHT, most.max(TERMINAL_MIN_HEIGHT));
         if height != self.terminal_height {
             self.terminal_height = height;
+            cx.notify();
+        }
+    }
+
+    /// The edge of the list of commits and files dragged to x: as much wider or narrower.
+    fn resize_files(&mut self, x: Pixels, window: &Window, cx: &mut Context<Self>) {
+        let Some((from, width)) = self.files_resizing else {
+            return;
+        };
+        let scale = to_pixels(rems_from_px(1.), window) / px(1.);
+        // From the column's left edge, where the drag started less its width, to the window's
+        // right one: the diff keeps some room.
+        let left = from / px(1.) - width * scale;
+        let most = ((window.viewport_size().width / px(1.) - left) / scale - DIFF_MIN_WIDTH).max(FILES_MIN_WIDTH);
+        let width = (width + (x - from) / px(1.) / scale).clamp(FILES_MIN_WIDTH, FILES_MAX_WIDTH.min(most));
+        if width != self.files_width {
+            self.files_width = width;
+            cx.notify();
+        }
+    }
+
+    /// The edge let go: the width kept, for the next run.
+    fn finish_files_resize(&mut self, cx: &mut Context<Self>) {
+        if self.files_resizing.take().is_some() {
+            self.state.files_width = Some(self.files_width.round());
+            self.state.save();
             cx.notify();
         }
     }
@@ -1748,7 +1788,8 @@ impl ReviewApp {
             .flex()
             .flex_col()
             .flex_none()
-            .w(FILES_WIDTH)
+            .relative()
+            .w(rems_from_px(self.files_width))
             .h_full()
             .border_r_1()
             .border_color(theme::border())
@@ -1796,6 +1837,35 @@ impl ReviewApp {
                         self.files_scroll.0.borrow().base_handle.clone(),
                         &self.files_scroll_drag,
                     )),
+            )
+            // Its edge, to drag its width by.
+            .child(
+                div()
+                    .id("review-files-edge")
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right(px(-3.))
+                    .w(px(6.))
+                    .flex()
+                    .justify_center()
+                    .cursor_col_resize()
+                    .group("review-files-edge")
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                            this.files_resizing = Some((event.position.x, this.files_width));
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .w(px(2.))
+                            .h_full()
+                            .when(self.files_resizing.is_some(), |line| line.bg(theme::selection()))
+                            .group_hover("review-files-edge", |line| line.bg(theme::selection())),
+                    ),
             )
             .when(self.hidden_count > 0, |files| {
                 files.child(
@@ -2664,7 +2734,23 @@ impl Render for ReviewApp {
             .font_family(".SystemUIFont")
             .key_context("Review")
             .on_action(cx.listener(Self::toggle_terminal))
-            // A drag of the divider above the terminal goes on wherever the mouse goes in the app.
+            // A drag of the edge of the list of commits and files, or of the divider above the
+            // terminal, goes on wherever the mouse goes in the app.
+            .when(self.files_resizing.is_some(), |review| {
+                review
+                    .cursor_col_resize()
+                    .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                        if event.pressed_button == Some(MouseButton::Left) {
+                            this.resize_files(event.position.x, window, cx);
+                        } else {
+                            this.finish_files_resize(cx);
+                        }
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.finish_files_resize(cx)),
+                    )
+            })
             .when(self.terminal_resizing.is_some(), |review| {
                 review
                     .cursor_row_resize()
