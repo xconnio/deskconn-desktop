@@ -166,9 +166,9 @@ pub fn draggable(element: Stateful<gpui::Div>, drag: &WindowDrag) -> Stateful<gp
     })
 }
 
-/// Makes an element move the window, as a title bar does, but without a double click
-/// maximizing it: for what's beside the title bar, as a sidebar.
-pub fn movable(element: Stateful<gpui::Div>, drag: &WindowDrag) -> Stateful<gpui::Div> {
+/// Makes an element move the window when it's dragged, and open the window menu on a right
+/// click, as a title bar does.
+fn movable(element: Stateful<gpui::Div>, drag: &WindowDrag) -> Stateful<gpui::Div> {
     let (down, up, out, moved) = (drag.0.clone(), drag.0.clone(), drag.0.clone(), drag.0.clone());
     element
         .window_control_area(WindowControlArea::Drag)
