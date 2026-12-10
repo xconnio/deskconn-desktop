@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 pub struct State {
     /// Whether the sidebar shows only the apps' icons.
     pub sidebar_collapsed: bool,
+    /// Whether the sidebar is hidden, for the one app shown to have the window. It comes back
+    /// collapsed or not, as it was.
+    pub sidebar_hidden: bool,
 }
 
 impl State {
@@ -62,7 +65,9 @@ mod tests {
     fn missing_fields_are_the_defaults() {
         let state: State = serde_json::from_str("{}").unwrap();
         assert_eq!(state, State::default());
+        // As the versions before the sidebar could be hidden saved it.
         let state: State = serde_json::from_str(r#"{"sidebar_collapsed": true}"#).unwrap();
         assert!(state.sidebar_collapsed);
+        assert!(!state.sidebar_hidden);
     }
 }

@@ -5,12 +5,23 @@ use crate::state::State;
 use deskconn_terminal::{Dismissed, OpenSettings, SettingsView, TerminalApp};
 use deskconn_ui::Quit;
 use deskconn_ui::theme;
-use deskconn_ui::widgets::tooltip;
+use deskconn_ui::widgets::{shortcut_label, tooltip};
 use deskconn_ui::window::{self, Corners, Side, TITLE_BAR_HEIGHT, WindowDrag, window_controls};
+use std::time::{Duration, Instant};
+
 use gpui::{
-    AnyElement, Context, Entity, Focusable, FontWeight, MouseButton, SharedString, Stateful, Window, div, prelude::*,
-    px, svg,
+    Action, AnyElement, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent, MouseButton,
+    MouseDownEvent, Pixels, Point, SharedString, Stateful, Window, actions, anchored, deferred, div, prelude::*, px,
+    svg,
 };
+
+actions!(
+    desktop,
+    [
+        /// Hides the sidebar, for the app shown to have the window, or shows it again.
+        ToggleSidebar
+    ]
+);
 
 /// The sidebar's width, and its width collapsed, showing only the apps' icons.
 const SIDEBAR_WIDTH: gpui::Pixels = px(240.);
@@ -63,8 +74,16 @@ pub struct Desktop {
     /// Whether the settings screen was open as the Settings entry was pressed: the press closes
     /// it, being outside it, and the click is then to leave it closed.
     settings_open_at_press: bool,
-    /// Whether the sidebar shows only the apps' icons, as it was left on the last run.
+    /// Whether the sidebar shows only the apps' icons, and whether it's hidden, as they were
+    /// left on the last run.
     collapsed: bool,
+    hidden: bool,
+    /// Where the sidebar's menu was opened, while it's open, and its keys, for Escape to close it.
+    sidebar_menu: Option<Point<Pixels>>,
+    menu_focus: FocusHandle,
+    /// When the sidebar was last shown from hidden, for the second click of a double click on
+    /// the logo, which lands on the sidebar's top, not to maximize the window.
+    shown_at: Option<Instant>,
     drag: WindowDrag,
 }
 
@@ -73,12 +92,17 @@ impl Desktop {
         // The desktop's buttons are drawn as it has them, even when they change.
         cx.observe_button_layout_changed(window, |_, _, cx| cx.notify())
             .detach();
+        let state = State::load();
         let mut desktop = Self {
             selected: AppKind::Terminal,
             terminal: None,
             settings: None,
             settings_open_at_press: false,
-            collapsed: State::load().sidebar_collapsed,
+            collapsed: state.sidebar_collapsed,
+            hidden: state.sidebar_hidden,
+            sidebar_menu: None,
+            menu_focus: cx.focus_handle(),
+            shown_at: None,
             drag: WindowDrag::default(),
         };
         desktop.show(AppKind::Terminal, window, cx);
@@ -133,20 +157,67 @@ impl Desktop {
         window.remove_window();
     }
 
+    /// Keeps how the sidebar is for the next run.
+    fn save_sidebar(&self) {
+        State {
+            sidebar_collapsed: self.collapsed,
+            sidebar_hidden: self.hidden,
+        }
+        .save();
+    }
+
+    pub fn toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
+        self.hidden = !self.hidden;
+        self.shown_at = (!self.hidden).then(Instant::now);
+        self.sidebar_menu = None;
+        self.save_sidebar();
+        cx.notify();
+    }
+
+    fn toggle_collapsed(&mut self, cx: &mut Context<Self>) {
+        self.collapsed = !self.collapsed;
+        self.sidebar_menu = None;
+        self.save_sidebar();
+        cx.notify();
+    }
+
+    /// Opens the sidebar's menu at position, closing what else is open over the app, as a press
+    /// outside them would, and gives it the keys.
+    fn open_sidebar_menu(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings = None;
+        if let Some(app) = &self.terminal {
+            app.update(cx, |app, cx| app.close_popups(cx));
+        }
+        self.sidebar_menu = Some(position);
+        self.menu_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Closes the sidebar's menu, giving the keys back to the app.
+    fn close_sidebar_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_menu = None;
+        self.show(self.selected, window, cx);
+    }
+
     /// Whether the desktop puts the window's buttons on the left.
     fn has_left_buttons(cx: &Context<Self>) -> bool {
         window::button_layout(cx).is_some_and(|buttons| buttons.left.iter().any(Option::is_some))
     }
 
-    /// The button that collapses the sidebar, or expands it.
+    /// The button that collapses the sidebar or expands it, or, with it hidden, shows it.
     /// Its icon is the size of the entries', to look one with them.
     /// With logo, it's the app's logo until the mouse is over it, as at the top of the collapsed
-    /// sidebar.
-    fn sidebar_toggle(&self, logo: bool, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
-        let label = if self.collapsed {
-            "Expand Sidebar"
+    /// sidebar, and of the title bar with the sidebar hidden.
+    fn sidebar_toggle(&self, logo: bool, window: &Window, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
+        let label = if self.hidden {
+            match shortcut(&ToggleSidebar, window) {
+                Some(keys) => format!("Show Sidebar ({keys})"),
+                None => "Show Sidebar".to_owned(),
+            }
+        } else if self.collapsed {
+            "Expand Sidebar".to_owned()
         } else {
-            "Collapse Sidebar"
+            "Collapse Sidebar".to_owned()
         };
         div()
             .id("sidebar-toggle")
@@ -189,21 +260,104 @@ impl Desktop {
                     }),
             )
             .tooltip(tooltip(label))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.collapsed = !this.collapsed;
-                State {
-                    sidebar_collapsed: this.collapsed,
+            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                // Only the first click of a double click: the sidebar's shown or changed by then.
+                if event.click_count() > 1 {
+                    return;
                 }
-                .save();
-                cx.notify();
+                if this.hidden {
+                    this.toggle_sidebar(&ToggleSidebar, window, cx);
+                } else {
+                    this.toggle_collapsed(cx);
+                }
             }))
+    }
+
+    /// The sidebar's menu, at where it was opened: to collapse or expand it, or hide it.
+    fn render_sidebar_menu(
+        &self,
+        position: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let item = |id: &'static str, label: &'static str, shortcut: Option<String>| {
+            div()
+                .id(id)
+                .flex()
+                .justify_between()
+                .gap_6()
+                .px_3()
+                .py_1p5()
+                .rounded_md()
+                .text_sm()
+                .text_color(theme::foreground())
+                .hover(|item| item.bg(theme::tab_hover()))
+                .child(label)
+                .children(shortcut.map(|keys| div().text_color(theme::muted()).child(keys)))
+        };
+        let collapse = if self.collapsed {
+            "Expand Sidebar"
+        } else {
+            "Collapse Sidebar"
+        };
+        deferred(
+            anchored().position(position).snap_to_window_with_margin(px(8.)).child(
+                div()
+                    .id("sidebar-menu")
+                    .track_focus(&self.menu_focus)
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "escape" {
+                            this.close_sidebar_menu(window, cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .occlude()
+                    .min_w(px(220.))
+                    .p_1()
+                    .bg(theme::titlebar())
+                    .border_1()
+                    .border_color(theme::border())
+                    .rounded_lg()
+                    .shadow_lg()
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, _, _, cx| {
+                            this.sidebar_menu = None;
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                        this.sidebar_menu = None;
+                        // Consume the right-click that dismisses the menu, so it doesn't open again.
+                        if event.button == MouseButton::Right {
+                            cx.stop_propagation();
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        item("sidebar-collapse", collapse, None).on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_collapsed(cx);
+                            this.close_sidebar_menu(window, cx);
+                        })),
+                    )
+                    .child(
+                        item("sidebar-hide", "Hide Sidebar", shortcut(&ToggleSidebar, window)).on_click(cx.listener(
+                            |this, _, window, cx| {
+                                this.toggle_sidebar(&ToggleSidebar, window, cx);
+                                this.close_sidebar_menu(window, cx);
+                            },
+                        )),
+                    ),
+            ),
+        )
     }
 
     fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let tiling = window::tiling(window);
         let buttons = window::button_layout(cx);
         let collapsed = self.collapsed;
-        let toggle = self.sidebar_toggle(collapsed, cx);
+        let toggle = self.sidebar_toggle(collapsed, window, cx);
         // Its top is the title bar's, all along the window: it moves the window, and a double
         // click there maximizes it. It has the window's buttons when the desktop has them on the
         // left, and the traffic lights on macOS, but for when it's collapsed, too narrow for
@@ -218,7 +372,17 @@ impl Desktop {
                 .h(TITLE_BAR_HEIGHT)
                 .when(!collapsed && cfg!(target_os = "macos"), |top| {
                     top.pl(TRAFFIC_LIGHTS_WIDTH)
-                }),
+                })
+                // The second click of a double click on the logo that showed the sidebar lands
+                // here: it's not one to maximize the window with.
+                .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    let just_shown = this
+                        .shown_at
+                        .is_some_and(|at| at.elapsed() < Duration::from_millis(600));
+                    if event.click_count > 1 && just_shown {
+                        cx.stop_propagation();
+                    }
+                })),
             &self.drag,
         );
         let left_buttons = buttons.filter(|_| Self::has_left_buttons(cx));
@@ -290,19 +454,46 @@ impl Desktop {
             .border_r_1()
             .border_color(theme::border())
             .child(top)
+            // Below the top, which is the title bar's, the sidebar is the app's: it doesn't move
+            // the window, and a right click there opens its menu, or closes it if it's open.
             .child(
                 div()
+                    .id("sidebar-body")
                     .flex()
                     .flex_col()
-                    .gap_1()
-                    .pt_2()
-                    .px(SIDEBAR_ICON_LEFT - ITEM_PADDING)
-                    .children(apps),
+                    .flex_1()
+                    .min_h_0()
+                    .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                        // On macOS, a Control-click is a right click.
+                        let secondary = event.button == MouseButton::Right
+                            || cfg!(target_os = "macos")
+                                && event.button == MouseButton::Left
+                                && event.modifiers.control;
+                        if !secondary {
+                            return;
+                        }
+                        match this.sidebar_menu {
+                            Some(_) => this.close_sidebar_menu(window, cx),
+                            None => this.open_sidebar_menu(event.position, window, cx),
+                        }
+                        cx.stop_propagation();
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .pt_2()
+                            .px(SIDEBAR_ICON_LEFT - ITEM_PADDING)
+                            .children(apps),
+                    )
+                    .child(div().flex_1())
+                    .child(div().px(SIDEBAR_ICON_LEFT - ITEM_PADDING).pb_3().child(settings)),
             )
-            // The room below the apps moves the window too, though a double click there, off the
-            // title bar, doesn't maximize it.
-            .child(window::movable(div().id("sidebar-room").flex_1(), &self.drag))
-            .child(div().px(SIDEBAR_ICON_LEFT - ITEM_PADDING).pb_3().child(settings));
+            .children(
+                self.sidebar_menu
+                    .map(|position| self.render_sidebar_menu(position, window, cx)),
+            );
         let corners = Corners {
             top_left: true,
             top_right: false,
@@ -379,23 +570,44 @@ impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tiling = window::tiling(window);
         let buttons = window::button_layout(cx);
-        let sidebar = self.render_sidebar(window, cx);
+        let hidden = self.hidden;
+        let sidebar = (!hidden).then(|| self.render_sidebar(window, cx));
+        // With the sidebar hidden, the title bar and the app are the whole window, its left
+        // corners theirs too.
         let corners = Corners {
-            top_left: false,
+            top_left: hidden,
             top_right: true,
             bottom_left: false,
             bottom_right: false,
         };
-        // With the sidebar collapsed, too narrow for them, the window's buttons on the left are
-        // here, and on macOS, room for the traffic lights, which go past it.
-        let left_buttons = buttons.filter(|_| self.collapsed && Self::has_left_buttons(cx));
+        // With the sidebar collapsed, too narrow for them, or hidden, the window's buttons on the
+        // left are here, and on macOS, room for the traffic lights, which go past it.
+        let left_buttons = buttons.filter(|_| (self.collapsed || hidden) && Self::has_left_buttons(cx));
+        let logo_first = !cfg!(target_os = "macos") && left_buttons.is_none();
         let title_bar = window::title_bar("titlebar", &self.drag, tiling, corners)
-            .when(self.collapsed && cfg!(target_os = "macos"), |bar| {
+            .when(!hidden && self.collapsed && cfg!(target_os = "macos"), |bar| {
                 bar.pl(TRAFFIC_LIGHTS_WIDTH - SIDEBAR_COLLAPSED_WIDTH)
-                    .child(self.sidebar_toggle(false, cx))
+                    .child(self.sidebar_toggle(false, window, cx))
             })
+            .when(hidden && cfg!(target_os = "macos"), |bar| bar.pl(TRAFFIC_LIGHTS_WIDTH))
             .when_some(left_buttons, |bar, buttons| {
-                bar.child(window_controls(&buttons.left, Side::Left, None, window))
+                bar.child(window_controls(
+                    &buttons.left,
+                    Side::Left,
+                    tiling.filter(|_| hidden),
+                    window,
+                ))
+            })
+            // The logo that brings the sidebar back, where it is at the top of the collapsed
+            // sidebar, when there's nothing before it.
+            .when(hidden, |bar| {
+                bar.child(
+                    div()
+                        .flex_none()
+                        .when(logo_first, |logo| logo.pl(SIDEBAR_ICON_LEFT - TOGGLE_PADDING))
+                        .pr_2()
+                        .child(self.sidebar_toggle(true, window, cx)),
+                )
             })
             .children(self.title_row(window, cx))
             .when_some(buttons, |bar, buttons| {
@@ -427,13 +639,21 @@ impl Render for Desktop {
             .id("desktop")
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::quit))
+            .on_action(cx.listener(Self::toggle_sidebar))
             .flex()
             .flex_row()
             .size_full()
             .bg(theme::background())
             .font_family(".SystemUIFont")
-            .child(sidebar)
+            .children(sidebar)
             .child(main);
         window::frame(content, window)
     }
+}
+
+/// The keys an action is bound to, as a menu shows them.
+fn shortcut(action: &dyn Action, window: &Window) -> Option<String> {
+    let binding = window.highest_precedence_binding_for_action(action)?;
+    let keys: Vec<_> = binding.keystrokes().iter().map(shortcut_label).collect();
+    Some(keys.join(" "))
 }
