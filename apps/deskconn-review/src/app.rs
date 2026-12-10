@@ -160,6 +160,9 @@ pub struct ReviewApp {
     hidden: HashSet<Noise>,
     state: State,
     machine_menu: bool,
+    /// Whether the machines' menu was open as the switcher was pressed: the press closes it, as
+    /// one outside it, and the click is then not to open it again.
+    machine_menu_open_at_press: bool,
     /// The folder picker, while it's open.
     picker: Option<(Entity<FolderPicker>, Subscription)>,
     focus: FocusHandle,
@@ -236,6 +239,7 @@ impl ReviewApp {
             hidden: state.hidden.iter().copied().collect(),
             state,
             machine_menu: false,
+            machine_menu_open_at_press: false,
             picker: None,
             focus,
             path_focus: cx.focus_handle(),
@@ -1417,9 +1421,12 @@ impl ReviewApp {
             .text_color(theme::foreground())
             .hover(|picker| picker.bg(theme::tab_hover()))
             .when(self.machine_menu, |picker| picker.bg(theme::tab_hover()))
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| {
+                this.machine_menu_open_at_press = this.machine_menu;
+            }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _, _, cx| {
-                this.machine_menu = !this.machine_menu;
+                this.machine_menu = !std::mem::take(&mut this.machine_menu_open_at_press);
                 cx.notify();
             }))
             .child(machine_label)
