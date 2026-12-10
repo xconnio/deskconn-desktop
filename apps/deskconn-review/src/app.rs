@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use deskconn_daemon::{self as daemon, Machine};
-use deskconn_ui::scrollbar::{ScrollbarDrag, scrollbar};
+use deskconn_ui::scrollbar::{ScrollbarDrag, horizontal_scrollbar, scrollbar};
 use deskconn_ui::theme;
 use deskconn_ui::widgets::{button, tooltip};
 use deskconn_ui::zoom::rems_from_px;
@@ -112,8 +112,9 @@ pub struct ReviewApp {
     path_focus: FocusHandle,
     scroll: UniformListScrollHandle,
     files_scroll: UniformListScrollHandle,
-    /// The scrollbars' drags, of the diff and of the files.
+    /// The scrollbars' drags, of the diff (down and sideways) and of the files.
     scroll_drag: ScrollbarDrag,
+    scroll_x_drag: ScrollbarDrag,
     files_scroll_drag: ScrollbarDrag,
     /// The reads ahead, stopped when the changes are loaded again.
     reads: Vec<tokio::task::JoinHandle<()>>,
@@ -146,6 +147,7 @@ impl ReviewApp {
             scroll: UniformListScrollHandle::new(),
             files_scroll: UniformListScrollHandle::new(),
             scroll_drag: ScrollbarDrag::default(),
+            scroll_x_drag: ScrollbarDrag::default(),
             files_scroll_drag: ScrollbarDrag::default(),
             reads: Vec::new(),
         };
@@ -1317,7 +1319,11 @@ impl ReviewApp {
                     .flex_1()
                     .min_h_0()
                     .child(body)
-                    .child(scrollbar(self.scroll.0.borrow().base_handle.clone(), &self.scroll_drag)),
+                    .child(scrollbar(self.scroll.0.borrow().base_handle.clone(), &self.scroll_drag))
+                    .child(horizontal_scrollbar(
+                        self.scroll.0.borrow().base_handle.clone(),
+                        &self.scroll_x_drag,
+                    )),
             )
             .into_any_element()
     }
