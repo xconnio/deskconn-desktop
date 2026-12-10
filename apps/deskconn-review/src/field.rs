@@ -83,9 +83,27 @@ impl Field {
         self.text.replace_range(self.cursor..end, "");
     }
 
+    /// Puts the cursor at offset, as a click does, with nothing selected: a drag from there
+    /// selects from it (see move_to).
+    pub fn place(&mut self, offset: usize) {
+        self.cursor = offset;
+        self.anchor = Some(offset);
+    }
+
+    /// Selects the word at offset, as a double click does: a path's words are the names between
+    /// its slashes.
+    pub fn select_word(&mut self, offset: usize) {
+        let start = self.text[..offset].rfind(is_separator).map_or(0, |at| at + 1);
+        let end = self.text[offset..]
+            .find(is_separator)
+            .map_or(self.text.len(), |at| offset + at);
+        self.anchor = Some(start);
+        self.cursor = end;
+    }
+
     /// Moves the cursor to offset, selecting from where it was if select, or else dropping the
     /// selection.
-    fn move_to(&mut self, offset: usize, select: bool) {
+    pub fn move_to(&mut self, offset: usize, select: bool) {
         if select {
             self.anchor.get_or_insert(self.cursor);
         } else {
@@ -214,6 +232,26 @@ mod tests {
         field.end(true);
         field.right(false, false);
         assert_eq!((field.cursor, field.selection()), (3, None));
+    }
+
+    #[test]
+    fn clicking_places_and_dragging_selects() {
+        let mut field = Field::new("~/src/app");
+        field.place(2);
+        assert_eq!((field.cursor, field.selection()), (2, None));
+        field.move_to(5, true);
+        assert_eq!(field.selected_text(), Some("src"));
+        field.delete_back(false);
+        assert_eq!(field.text, "~//app");
+    }
+
+    #[test]
+    fn a_double_click_selects_a_name() {
+        let mut field = Field::new("~/src/app");
+        field.select_word(3);
+        assert_eq!(field.selected_text(), Some("src"));
+        field.select_word(9);
+        assert_eq!(field.selected_text(), Some("app"));
     }
 
     #[test]
