@@ -137,8 +137,10 @@ fn bind_keys(cx: &mut App) {
         cx.bind_keys([
             KeyBinding::new("ctrl-shift-t", NewTab, app),
             KeyBinding::new("ctrl-shift-k", NewTabOn, app),
-            // Only once the last tab is closed, as programs in a terminal may take Ctrl+Q.
-            KeyBinding::new("ctrl-q", Quit, Some("Home")),
+            // Ctrl+Q anywhere but in a terminal, whose programs may take it; Ctrl+Shift+Q, as
+            // GNOME Terminal's, in one too.
+            KeyBinding::new("ctrl-q", Quit, Some("!Terminal")),
+            KeyBinding::new("ctrl-shift-q", Quit, None),
             KeyBinding::new("ctrl-shift-w", CloseTab, app),
             KeyBinding::new("ctrl-,", OpenSettings, None),
             KeyBinding::new("ctrl-pagedown", NextTab, app),
