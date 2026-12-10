@@ -4,6 +4,7 @@
 //! The changes are listed at once, with a new folder as one row to open; each file's changes are
 //! read in the background, a few at a time, and first the one shown.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -17,9 +18,10 @@ use deskconn_ui::zoom::rems_from_px;
 use futures::{StreamExt, stream};
 use gpui::Rems;
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Entity, FocusHandle, Focusable, Hsla, KeyDownEvent,
-    ListHorizontalSizingBehavior, MouseButton, MouseDownEvent, ScrollStrategy, SharedString, Subscription,
-    UniformListScrollHandle, Window, actions, anchored, deferred, div, prelude::*, px, svg, uniform_list,
+    AnyElement, App, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable, Hsla, KeyDownEvent,
+    ListHorizontalSizingBehavior, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, ScrollStrategy, SharedString,
+    Subscription, TextStyle, UniformListScrollHandle, Window, actions, anchored, canvas, deferred, div, prelude::*, px,
+    svg, uniform_list,
 };
 
 use crate::diff::Kind;
@@ -110,6 +112,11 @@ pub struct ReviewApp {
     picker: Option<(Entity<FolderPicker>, Subscription)>,
     focus: FocusHandle,
     path_focus: FocusHandle,
+    /// Where the path's text starts, and how it's drawn, as last laid out: for a click on it to
+    /// find the character it's at.
+    path_layout: Rc<RefCell<Option<(Pixels, TextStyle)>>>,
+    /// Whether a press in the path is being dragged, selecting.
+    path_dragging: bool,
     scroll: UniformListScrollHandle,
     files_scroll: UniformListScrollHandle,
     /// The scrollbars' drags, of the diff (down and sideways) and of the files.
@@ -144,6 +151,8 @@ impl ReviewApp {
             picker: None,
             focus,
             path_focus: cx.focus_handle(),
+            path_layout: Rc::default(),
+            path_dragging: false,
             scroll: UniformListScrollHandle::new(),
             files_scroll: UniformListScrollHandle::new(),
             scroll_drag: ScrollbarDrag::default(),
@@ -607,6 +616,45 @@ impl ReviewApp {
         cx.notify();
     }
 
+    /// The character in the path nearest x, by where its text was last laid out.
+    fn path_index(&self, x: Pixels, window: &Window) -> Option<usize> {
+        let field = self.editing.as_ref()?;
+        let (left, style) = self.path_layout.borrow().clone()?;
+        let size = style.font_size.to_pixels(window.rem_size());
+        let run = style.to_run(field.text.len());
+        let line = window
+            .text_system()
+            .shape_line(field.text.clone().into(), size, &[run], None);
+        Some(line.closest_index_for_x(x - left))
+    }
+
+    /// A press in the path: it starts editing it, and places the cursor where it is, or, as in
+    /// any text field, selects from the cursor with Shift, a name with a double click and the
+    /// whole path with a triple click. Dragging from there selects.
+    fn path_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        if self.editing.is_none() {
+            self.edit_path(&EditPath, window, cx);
+        }
+        let at = self.path_index(event.position.x, window);
+        let Some(field) = self.editing.as_mut() else { return };
+        let at = at.unwrap_or(field.text.len());
+        self.path_dragging = false;
+        match event.click_count {
+            1 if event.modifiers.shift => {
+                field.move_to(at, true);
+                self.path_dragging = true;
+            }
+            1 => {
+                field.place(at);
+                self.path_dragging = true;
+            }
+            2 => field.select_word(at),
+            _ => field.select_all(),
+        }
+        cx.notify();
+    }
+
     /// Ends editing the path, loading it if it's to be.
     fn finish_editing(&mut self, load: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(field) = self.editing.take() else { return };
@@ -720,25 +768,47 @@ impl ReviewApp {
             .bg(theme::background())
             .text_sm()
             .cursor_text()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
-                if this.editing.is_none() {
-                    this.edit_path(&EditPath, window, cx);
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::path_mouse_down))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                if !this.path_dragging || event.pressed_button != Some(MouseButton::Left) {
+                    return;
                 }
-                // A double click selects the whole path, as in a browser's address bar.
-                if event.click_count() >= 2
-                    && let Some(field) = this.editing.as_mut()
-                {
-                    field.select_all();
+                let at = this.path_index(event.position.x, window);
+                if let (Some(at), Some(field)) = (at, this.editing.as_mut()) {
+                    field.move_to(at, true);
                     cx.notify();
                 }
             }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.path_dragging = false),
+            )
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 if this.editing.take().is_some() {
                     cx.notify();
                 }
             }))
-            .children(self.render_path());
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .children(self.render_path())
+                    .child({
+                        let layout = self.path_layout.clone();
+                        canvas(
+                            move |bounds: Bounds<Pixels>, window, _| {
+                                *layout.borrow_mut() = Some((bounds.left(), window.text_style()));
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                    }),
+            );
 
         let browse = button("review-browse", "icons/folder.svg")
             .tooltip(tooltip(if cfg!(target_os = "macos") {
