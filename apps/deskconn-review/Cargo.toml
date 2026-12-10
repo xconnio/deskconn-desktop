@@ -15,6 +15,7 @@ path = "src/lib.rs"
 [dependencies]
 anyhow.workspace = true
 deskconn-daemon.workspace = true
+deskconn-terminal.workspace = true
 deskconn-ui.workspace = true
 dirs.workspace = true
 futures.workspace = true

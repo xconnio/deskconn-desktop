@@ -172,6 +172,11 @@ pub struct Repository {
 }
 
 impl Repository {
+    /// The machine the repository is on.
+    pub fn machine(&self) -> &Machine {
+        &self.machine
+    }
+
     /// Opens the repository that path is in, on machine, for its changes, by path. A relative
     /// path is from the home folder, as `~/` is.
     pub async fn open(dir: &Path, machine: &Machine, path: &str) -> Result<(Self, Vec<Entry>)> {

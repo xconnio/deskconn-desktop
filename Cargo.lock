@@ -1239,6 +1239,7 @@ version = "0.4.5"
 dependencies = [
  "anyhow",
  "deskconn-daemon",
+ "deskconn-terminal",
  "deskconn-ui",
  "dirs",
  "futures",
