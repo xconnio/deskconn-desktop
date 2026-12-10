@@ -29,7 +29,7 @@ use crate::field::Field;
 use crate::noise::Noise;
 use crate::picker::{FolderPicker, PickerEvent};
 use crate::selection::{Pos, Selection};
-use crate::source::{Content, Entry, Repository, Status};
+use crate::source::{Commit, Commits, Content, Entry, Repository, Status};
 use crate::state::{Repo, State};
 
 actions!(
@@ -42,7 +42,9 @@ actions!(
         OpenRepository,
         CopySelection,
         SelectAll,
-        ClearSelection
+        ClearSelection,
+        NextCommit,
+        PreviousCommit
     ]
 );
 
@@ -51,7 +53,13 @@ const CODE_FONT: &str = "JetBrains Mono";
 /// A diff line's height, and its text's size.
 const LINE_HEIGHT: Rems = rems_from_px(22.);
 const CODE_SIZE: Rems = rems_from_px(14.);
-/// The list of files' width.
+/// The list of commits' height at first, and the least it's dragged to, in pixels at the usual
+/// zoom.
+const COMMITS_HEIGHT: f32 = 280.;
+const COMMITS_MIN_HEIGHT: f32 = 60.;
+/// The least room left below the list of commits, for the files.
+const FILES_MIN_HEIGHT: f32 = 160.;
+/// The list of commits and files' width.
 const FILES_WIDTH: Rems = rems_from_px(300.);
 /// A row's height.
 const ROW_HEIGHT: Rems = rems_from_px(30.);
@@ -74,8 +82,18 @@ struct Opened {
     /// The repository as it was asked for, and as it was opened.
     repo: Repo,
     repository: Arc<Repository>,
-    /// What's changed, as `git status` lists it.
+    /// What's changed, as `git status` lists it, or as the commit shown changed it.
     entries: Vec<Entry>,
+    /// The latest commits, once they're listed, or why they couldn't be.
+    commits: Option<Result<Commits, String>>,
+    /// Whether more, older commits are being listed.
+    listing_more: bool,
+    /// The commit shown, or none for the uncommitted changes; and whether its files are being
+    /// listed.
+    commit: Option<Commit>,
+    listing_commit: bool,
+    /// Why the commit's files couldn't be listed.
+    commit_failed: Option<String>,
     /// The new folders opened, and what's in those listed.
     expanded: HashSet<String>,
     listings: HashMap<String, Listing>,
@@ -143,6 +161,13 @@ pub struct ReviewApp {
     /// The scrollbars' drags, of the diff (down and sideways) and of the files.
     scroll_drag: ScrollbarDrag,
     scroll_x_drag: ScrollbarDrag,
+    /// The list of commits' scrolling, and its scrollbar's drag.
+    commits_scroll: gpui::ScrollHandle,
+    commits_scroll_drag: ScrollbarDrag,
+    /// The list of commits' height, in pixels at the usual zoom; and, while the divider below it
+    /// is dragged, where the drag started and the height then.
+    commits_height: f32,
+    resizing: Option<(Pixels, f32)>,
     files_scroll_drag: ScrollbarDrag,
     /// The reads ahead, stopped when the changes are loaded again.
     reads: Vec<tokio::task::JoinHandle<()>>,
@@ -154,6 +179,7 @@ impl ReviewApp {
 
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = State::load();
+        let commits_height = state.commits_height.unwrap_or(COMMITS_HEIGHT).max(COMMITS_MIN_HEIGHT);
         let focus = cx.focus_handle();
         let mut app = Self {
             dir: PathBuf::new(),
@@ -183,6 +209,10 @@ impl ReviewApp {
             files_scroll: UniformListScrollHandle::new(),
             scroll_drag: ScrollbarDrag::default(),
             scroll_x_drag: ScrollbarDrag::default(),
+            commits_scroll: gpui::ScrollHandle::new(),
+            commits_scroll_drag: ScrollbarDrag::default(),
+            commits_height,
+            resizing: None,
             files_scroll_drag: ScrollbarDrag::default(),
             reads: Vec::new(),
         };
@@ -315,7 +345,10 @@ impl ReviewApp {
             realm: machine.realm.clone(),
             path: self.path.clone(),
         };
-        let in_place = in_place && self.opened().is_some_and(|opened| opened.repo == repo);
+        let in_place = in_place
+            && self
+                .opened()
+                .is_some_and(|opened| opened.repo == repo && opened.commit.is_none());
         // What was open stays open, if it's still there.
         let expanded = self.opened().map(|opened| opened.expanded.clone()).unwrap_or_default();
         if !in_place {
@@ -335,10 +368,17 @@ impl ReviewApp {
                     Ok(Ok((repository, entries))) => {
                         this.state.reviewed(repo.clone());
                         this.state.save();
+                        // The commits listed stay until they're listed again.
+                        let commits = this.opened_mut().and_then(|opened| opened.commits.take());
                         this.loaded = Loaded::Opened(Box::new(Opened {
                             repo,
                             repository: Arc::new(repository),
                             entries,
+                            commits,
+                            listing_more: false,
+                            commit: None,
+                            commit_failed: None,
+                            listing_commit: false,
                             expanded: HashSet::new(),
                             listings: HashMap::new(),
                             contents: HashMap::new(),
@@ -362,6 +402,7 @@ impl ReviewApp {
                             this.select(entry, cx);
                         }
                         this.read_ahead(files, cx);
+                        this.list_commits(false, cx);
                     }
                     Ok(Err(err)) => this.loaded = Loaded::Failed(format!("{err:#}")),
                     Err(err) => this.loaded = Loaded::Failed(err.to_string()),
@@ -373,6 +414,160 @@ impl ReviewApp {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Lists the repository's latest commits in the background, or, with more, the next older
+    /// ones after those listed.
+    fn list_commits(&mut self, more: bool, cx: &mut Context<Self>) {
+        let Some(opened) = self.opened_mut() else { return };
+        let skip = match (&opened.commits, more) {
+            (Some(Ok(commits)), true) if commits.more && !opened.listing_more => commits.list.len(),
+            (_, true) => return,
+            (_, false) => 0,
+        };
+        opened.listing_more = more;
+        let repository = opened.repository.clone();
+        let task = {
+            let repository = repository.clone();
+            daemon::runtime().spawn(async move { repository.commits(skip).await })
+        };
+        cx.spawn(async move |this, cx| {
+            let result = match task.await {
+                Ok(result) => result.map_err(|err| format!("{err:#}")),
+                Err(err) => Err(err.to_string()),
+            };
+            this.update(cx, |this, cx| {
+                // The same repository still, whatever's been shown of it since.
+                if let Some(opened) = this.opened_mut()
+                    && Arc::ptr_eq(&opened.repository, &repository)
+                {
+                    opened.listing_more = false;
+                    match (opened.commits.as_mut(), result) {
+                        (Some(Ok(listed)), Ok(older)) if more => {
+                            listed.list.extend(older.list);
+                            listed.more = older.more;
+                        }
+                        // The ones listed stay, when more couldn't be.
+                        (Some(Ok(listed)), Err(_)) if more => listed.more = false,
+                        // More, with none listed to add them to, are dropped.
+                        _ if more => {}
+                        (_, result) => opened.commits = Some(result),
+                    }
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Shows a commit's changes, or, with none, the uncommitted ones, read again.
+    fn show_commit(&mut self, commit: Option<Commit>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(commit) = commit else {
+            if self.opened().is_some_and(|opened| opened.commit.is_some()) {
+                self.selected = None;
+                self.load(false, window, cx);
+            }
+            return;
+        };
+        if self
+            .opened()
+            .is_none_or(|opened| opened.commit.as_ref() == Some(&commit))
+        {
+            return;
+        }
+        self.stop_reads();
+        self.generation += 1;
+        let generation = self.generation;
+        let Some(opened) = self.opened_mut() else { return };
+        opened.commit = Some(commit.clone());
+        opened.listing_commit = true;
+        opened.commit_failed = None;
+        opened.entries.clear();
+        opened.expanded.clear();
+        opened.listings.clear();
+        opened.contents.clear();
+        opened.reading.clear();
+        let repository = opened.repository.clone();
+        self.selected = None;
+        self.diff_selection = None;
+        self.rebuild();
+        let task = daemon::runtime().spawn(async move { repository.commit_files(&commit).await });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return;
+                }
+                let Some(opened) = this.opened_mut() else { return };
+                opened.listing_commit = false;
+                // The commit's own failing, not the list's.
+                match result {
+                    Ok(Ok(entries)) => opened.entries = entries,
+                    Ok(Err(err)) => opened.commit_failed = Some(format!("{err:#}")),
+                    Err(err) => opened.commit_failed = Some(err.to_string()),
+                }
+                let files = opened.entries.clone();
+                this.rebuild();
+                if let Some(first) = this
+                    .rows
+                    .iter()
+                    .find(|row| !row.entry.folder)
+                    .map(|row| row.entry.clone())
+                {
+                    this.select(first, cx);
+                }
+                this.read_ahead(files, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Shows the commit after or before the one shown, in the list's order: the latest first,
+    /// after the uncommitted changes.
+    fn step_commit(&mut self, older: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(opened) = self.opened() else { return };
+        let Some(Ok(commits)) = &opened.commits else { return };
+        let at = match &opened.commit {
+            None => -1,
+            Some(commit) => commits
+                .list
+                .iter()
+                .position(|c| c == commit)
+                .map_or(-1, |at| at as isize),
+        };
+        let next = if older { at + 1 } else { at - 1 };
+        if next >= commits.list.len() as isize && commits.more {
+            // Past the ones listed: the next older ones, to step on to.
+            self.list_commits(true, cx);
+            return;
+        }
+        if next < -1 || next >= commits.list.len() as isize {
+            return;
+        }
+        // The row it's on in the list, kept in view: the uncommitted changes' first, then the
+        // commits', with the note where the base branch's start before its first.
+        let row = match usize::try_from(next) {
+            Err(_) => 0,
+            Ok(at) => {
+                let base_note = commits.base.is_some() && commits.list[..=at].iter().any(|commit| !commit.on_branch);
+                1 + at + usize::from(base_note)
+            }
+        };
+        let commit = (next >= 0).then(|| commits.list[next as usize].clone());
+        self.commits_scroll.scroll_to_item(row);
+        self.show_commit(commit, window, cx);
+    }
+
+    fn next_commit(&mut self, _: &NextCommit, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_commit(true, window, cx);
+    }
+
+    fn previous_commit(&mut self, _: &PreviousCommit, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_commit(false, window, cx);
     }
 
     /// Reads files' changes in the background, a few at a time, for the counts of the lines
@@ -390,15 +585,16 @@ impl ReviewApp {
         }
         opened.reading.extend(files.iter().map(|file| file.path.clone()));
         let repository = opened.repository.clone();
+        let commit = opened.commit.clone();
         let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
         // Those done with go, the others are kept to be stopped.
         self.reads.retain(|read| !read.is_finished());
         self.reads.push(daemon::runtime().spawn(async move {
             stream::iter(files)
                 .map(|file| {
-                    let repository = repository.clone();
+                    let (repository, commit) = (repository.clone(), commit.clone());
                     async move {
-                        let content = repository.read(&file).await;
+                        let content = repository.read(&file, commit.as_ref()).await;
                         (file.path, content)
                     }
                 })
@@ -447,10 +643,11 @@ impl ReviewApp {
             return;
         }
         let repository = opened.repository.clone();
+        let commit = opened.commit.clone();
         let entry = entry.clone();
         let read = entry.clone();
         let task = daemon::runtime().spawn(async move {
-            let content = repository.read(&read).await;
+            let content = repository.read(&read, commit.as_ref()).await;
             (read.path, content)
         });
         let path = entry.path.clone();
@@ -1310,6 +1507,7 @@ impl ReviewApp {
             .h_full()
             .border_r_1()
             .border_color(theme::border())
+            .child(self.render_commits(opened, cx))
             .child(
                 div()
                     .flex()
@@ -1365,6 +1563,198 @@ impl ReviewApp {
                         .child(format!("{} hidden", files_label(self.hidden_count))),
                 )
             })
+    }
+
+    /// The changes to review, above the files: the uncommitted ones, then the latest commits, a
+    /// branch's own marked, for a branch to be reviewed a commit at a time.
+    fn render_commits(&self, opened: &Opened, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs() as i64);
+        let shown = opened.commit.as_ref();
+        let row = |id: SharedString, selected: bool| {
+            div()
+                .id(id)
+                .flex()
+                .flex_col()
+                .justify_center()
+                .gap_0p5()
+                .w_full()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .when(selected, |row| row.bg(picked()))
+                .when(!selected, |row| row.hover(|row| row.bg(hovered())))
+        };
+        let working = row("review-uncommitted".into(), shown.is_none())
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme::foreground())
+                    .child("Uncommitted changes"),
+            )
+            .on_click(cx.listener(|this, _, window, cx| this.show_commit(None, window, cx)));
+        let mut rows: Vec<AnyElement> = vec![working.into_any_element()];
+        let note = |text: String| {
+            div()
+                .px_2()
+                .py_1()
+                .text_xs()
+                .text_color(theme::muted())
+                .child(text)
+                .into_any_element()
+        };
+        match &opened.commits {
+            None => rows.push(note("Listing the commits…".into())),
+            Some(Err(err)) => rows.push(note(err.clone())),
+            Some(Ok(commits)) => {
+                let mut on_base = false;
+                for (index, commit) in commits.list.iter().enumerate() {
+                    // Where the branch's own commits end, the base's start.
+                    if let Some(base) = &commits.base
+                        && !commit.on_branch
+                        && !on_base
+                    {
+                        on_base = true;
+                        rows.push(note(format!("On {base}")));
+                    }
+                    let clicked = commit.clone();
+                    let details = format!("{} · {} · {}", commit.short(), commit.author, ago(now - commit.time));
+                    rows.push(
+                        row(
+                            SharedString::from(format!("review-commit-{index}")),
+                            shown == Some(commit),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .min_w_0()
+                                // A branch's own commits, marked.
+                                .when(commit.on_branch, |line| {
+                                    line.child(
+                                        div()
+                                            .flex_none()
+                                            .size(rems_from_px(6.))
+                                            .rounded_full()
+                                            .bg(color(theme::terminal().ansi[4])),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .text_sm()
+                                        .text_color(theme::foreground())
+                                        .child(commit.subject.clone()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_xs()
+                                .text_color(theme::muted())
+                                .child(details),
+                        )
+                        .tooltip(tooltip(format!("{}\n{}", commit.subject, commit.sha)))
+                        .on_click(
+                            cx.listener(move |this, _, window, cx| this.show_commit(Some(clicked.clone()), window, cx)),
+                        )
+                        .into_any_element(),
+                    );
+                }
+                if opened.listing_more {
+                    rows.push(note("Listing more commits…".into()));
+                } else if commits.more {
+                    rows.push(
+                        row("review-more-commits".into(), false)
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(theme::muted())
+                                    .child(format!("Show more commits ({} listed)", commits.list.len())),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.list_commits(true, cx)))
+                            .into_any_element(),
+                    );
+                }
+            }
+        }
+        let height = rems_from_px(self.commits_height);
+        let list = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .h(height)
+            .child(
+                div()
+                    .id("review-commits")
+                    .flex()
+                    .flex_col()
+                    .h(height)
+                    .overflow_y_scroll()
+                    .track_scroll(&self.commits_scroll)
+                    .p_1()
+                    .children(rows),
+            )
+            .child(scrollbar(self.commits_scroll.clone(), &self.commits_scroll_drag));
+        // The divider below it, dragged to make it taller or shorter, and the files' list the
+        // other way.
+        let resizing = self.resizing.is_some();
+        let divider = div()
+            .id("review-commits-divider")
+            .flex_none()
+            .h(px(7.))
+            .flex()
+            .items_center()
+            .cursor_row_resize()
+            .group("review-commits-divider")
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    this.resizing = Some((event.position.y, this.commits_height));
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .h(px(1.))
+                    .bg(theme::border())
+                    .when(resizing, |line| line.h(px(3.)).bg(theme::muted()))
+                    .group_hover("review-commits-divider", |line| line.h(px(3.)).bg(theme::muted())),
+            );
+        div().flex().flex_col().flex_none().child(list).child(divider)
+    }
+
+    /// The divider below the list of commits dragged to y: the list as much taller or shorter,
+    /// leaving room for the files.
+    fn resize_commits(&mut self, y: Pixels, window: &Window, cx: &mut Context<Self>) {
+        let Some((from, height)) = self.resizing else { return };
+        // Pixels at the usual zoom, as the height is kept.
+        let scale = to_pixels(rems_from_px(1.), window) / px(1.);
+        let most = (window.viewport_size().height / px(1.)) / scale - FILES_MIN_HEIGHT - 120.;
+        let height = (height + (y - from) / px(1.) / scale).clamp(COMMITS_MIN_HEIGHT, most.max(COMMITS_MIN_HEIGHT));
+        if height != self.commits_height {
+            self.commits_height = height;
+            cx.notify();
+        }
+    }
+
+    /// The divider let go: the list's height kept, for the next run.
+    fn finish_resize(&mut self, cx: &mut Context<Self>) {
+        if self.resizing.take().is_some() {
+            self.state.commits_height = Some(self.commits_height.round());
+            self.state.save();
+            cx.notify();
+        }
     }
 
     /// A row of the list: a file, with the lines it changes once they're read, or a new folder,
@@ -1507,8 +1897,16 @@ impl ReviewApp {
 
     fn render_change(&self, opened: &Opened, cx: &mut Context<Self>) -> AnyElement {
         let Some(entry) = &self.selected else {
-            let message: SharedString = if !opened.entries.is_empty() {
+            if let Some(err) = &opened.commit_failed {
+                let message = format!("Couldn't list the commit's files: {err}");
+                return self.render_empty(Some((message.into(), theme::error())), cx);
+            }
+            let message: SharedString = if opened.listing_commit {
+                "Listing the commit's files…".into()
+            } else if !opened.entries.is_empty() {
                 "Pick a file to see its changes".into()
+            } else if opened.commit.is_some() {
+                "The commit changes no files".into()
             } else {
                 format!("No uncommitted changes in {}", opened.repository.root).into()
             };
@@ -1674,6 +2072,81 @@ fn picked() -> Hsla {
 
 fn hovered() -> Hsla {
     theme::foreground().opacity(0.05)
+}
+
+/// The commit shown, over its changes, in a line: its subject, its ID, copied when it's
+/// clicked, who made it and when.
+fn render_commit(commit: &Commit, cx: &mut Context<ReviewApp>) -> AnyElement {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs() as i64);
+    let sha = commit.sha.clone();
+    let line = div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .min_w_0()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_sm()
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(theme::foreground())
+                .child(commit.subject.clone()),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_1()
+                .text_xs()
+                .text_color(theme::muted())
+                .whitespace_nowrap()
+                .child(
+                    div()
+                        .id("review-commit-sha")
+                        .px_1()
+                        .rounded_sm()
+                        .font_family(CODE_FONT)
+                        .hover(|sha| sha.bg(hovered()).text_color(theme::foreground()))
+                        .tooltip(tooltip("Copy the commit's ID"))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(sha.clone()));
+                        }))
+                        .child(commit.short().to_owned()),
+                )
+                .child(format!("· {} · {}", commit.author, ago(now - commit.time))),
+        );
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .px_4()
+        .py_1p5()
+        .border_b_1()
+        .border_color(theme::border())
+        .bg(theme::titlebar())
+        .child(line)
+        .into_any_element()
+}
+
+/// How long ago, in seconds, said shortly: "5 min ago", "3 days ago".
+fn ago(seconds: i64) -> String {
+    let (count, unit) = match seconds.max(0) {
+        s if s < 60 => return "just now".to_owned(),
+        s if s < 3600 => (s / 60, "min"),
+        s if s < 86_400 => (s / 3600, "hour"),
+        s if s < 30 * 86_400 => (s / 86_400, "day"),
+        s if s < 365 * 86_400 => (s / (30 * 86_400), "month"),
+        s => (s / (365 * 86_400), "year"),
+    };
+    let plural = if count == 1 || unit == "min" { "" } else { "s" };
+    format!("{count} {unit}{plural} ago")
 }
 
 /// "1 file", "3 files".
@@ -1859,7 +2332,16 @@ impl Render for ReviewApp {
                 .flex()
                 .size_full()
                 .child(self.render_files(opened, cx))
-                .child(self.render_change(opened, cx))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .children(opened.commit.as_ref().map(|commit| render_commit(commit, cx)))
+                        .child(div().flex().flex_1().min_h_0().child(self.render_change(opened, cx))),
+                )
                 .into_any_element(),
         };
         // The picker is beside the app's keys, not in them, so that what's typed in it is its own.
@@ -1873,6 +2355,20 @@ impl Render for ReviewApp {
                     .id("review")
                     .key_context("ReviewApp")
                     .track_focus(&self.focus)
+                    // A drag of the divider below the list of commits goes on wherever the mouse
+                    // goes in the app.
+                    .when(self.resizing.is_some(), |review| {
+                        review
+                            .cursor_row_resize()
+                            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                                if event.pressed_button == Some(MouseButton::Left) {
+                                    this.resize_commits(event.position.y, window, cx);
+                                } else {
+                                    this.finish_resize(cx);
+                                }
+                            }))
+                            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.finish_resize(cx)))
+                    })
                     .on_action(cx.listener(Self::refresh))
                     .on_action(cx.listener(Self::next_file))
                     .on_action(cx.listener(Self::previous_file))
@@ -1881,6 +2377,8 @@ impl Render for ReviewApp {
                     .on_action(cx.listener(Self::copy_selection))
                     .on_action(cx.listener(Self::select_all))
                     .on_action(cx.listener(Self::clear_selection))
+                    .on_action(cx.listener(Self::next_commit))
+                    .on_action(cx.listener(Self::previous_commit))
                     .size_full()
                     .child(body),
             )

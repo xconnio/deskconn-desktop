@@ -24,6 +24,8 @@ pub struct State {
     /// The repositories reviewed, the last first.
     pub recent: Vec<Repo>,
     pub hidden: Vec<Noise>,
+    /// The list of commits' height, in pixels at the usual zoom, as it was dragged to.
+    pub commits_height: Option<f32>,
 }
 
 impl State {
