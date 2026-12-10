@@ -29,7 +29,7 @@ use crate::keys::KeyEncoder;
 use crate::mouse::{self, MouseEncoder};
 use crate::search::Find;
 use crate::selection::{self, Autoscroll, GridPosition, Link, Selector, UNIT};
-use crate::session::{self, Command, Event};
+use crate::session::{self, Command, Event, StartIn};
 use crate::settings::Settings;
 use crate::settings_view::OpenSettings;
 use crate::theme::{self, Theme};
@@ -114,8 +114,8 @@ pub struct TerminalView {
     /// Whether the current attachment takes a direct path.
     pub connection: Option<bool>,
     restoring: bool,
-    /// The session whose shell's directory this one starts in, if any.
-    prev_session: String,
+    /// Where the shell starts.
+    start: StartIn,
     focus: FocusHandle,
     find: Option<Find>,
     /// The title the shell set, if any.
@@ -183,6 +183,45 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> ghostty_vt::error::Result<Self> {
+        Self::starting(
+            machine,
+            dir,
+            StartIn {
+                prev_session,
+                ..StartIn::default()
+            },
+            window,
+            cx,
+        )
+    }
+
+    /// Starts a new session on machine, through the daemon of dir, in start_dir there.
+    pub fn in_dir(
+        machine: Machine,
+        dir: PathBuf,
+        start_dir: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> ghostty_vt::error::Result<Self> {
+        Self::starting(
+            machine,
+            dir,
+            StartIn {
+                dir: start_dir,
+                ..StartIn::default()
+            },
+            window,
+            cx,
+        )
+    }
+
+    fn starting(
+        machine: Machine,
+        dir: PathBuf,
+        start: StartIn,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> ghostty_vt::error::Result<Self> {
         let (cols, rows) = (80, 24);
         let mut term = Terminal::new(Options {
             cols,
@@ -215,7 +254,7 @@ impl TerminalView {
             session_id: None,
             connection: None,
             restoring: false,
-            prev_session,
+            start,
             focus,
             find: None,
             title: None,
@@ -254,8 +293,8 @@ impl TerminalView {
         self.commands = commands;
         let dir = self.dir.clone();
         let realm = self.machine.realm.clone();
-        let prev_session = self.prev_session.clone();
-        self.session = Some(crate::runtime().spawn(session::run(dir, realm, prev_session, cols, rows, rx, tx)));
+        let start = self.start.clone();
+        self.session = Some(crate::runtime().spawn(session::run(dir, realm, start, cols, rows, rx, tx)));
         cx.spawn(async move |this, cx| {
             while let Some(event) = events.recv().await {
                 // Take in what's arrived since in one go, and draw once.

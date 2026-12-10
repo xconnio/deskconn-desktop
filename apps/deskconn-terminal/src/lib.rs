@@ -25,6 +25,7 @@ use gpui::{
 
 pub use crate::app::{Emptied, TerminalApp};
 pub use crate::settings_view::{Dismissed, OpenSettings, SettingsView};
+pub use crate::terminal_view::{Closed, TerminalView};
 
 use crate::app::{
     ActivateTab, CloseTab, GroupTabsByMachine, MoveTabLeft, MoveTabRight, NewTab, NewTabOn, NextTab, PreviousTab,

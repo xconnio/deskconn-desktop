@@ -68,6 +68,14 @@ pub enum Command {
     Terminate,
 }
 
+/// Where a new session's shell starts: in dir if it's set, else in the directory of
+/// prev_session's shell if that's set and can be found, else home.
+#[derive(Clone, Default)]
+pub struct StartIn {
+    pub dir: String,
+    pub prev_session: String,
+}
+
 /// Why a session's run ended in an error: before it started, or after it did.
 enum Failure {
     Start(anyhow::Error),
@@ -75,12 +83,12 @@ enum Failure {
 }
 
 /// Runs a new session on the machine of realm until it ends, taking the tab's commands and
-/// sending it events. It starts in the directory of prev_session's shell, if that's set and
-/// can be found. Its last event is Exited, Displaced, StartFailed or Failed.
+/// sending it events, its shell started where start says. Its last event is Exited, Displaced,
+/// StartFailed or Failed.
 pub async fn run(
     dir: PathBuf,
     realm: String,
-    prev_session: String,
+    start: StartIn,
     cols: u16,
     rows: u16,
     mut commands: mpsc::UnboundedReceiver<Command>,
@@ -94,7 +102,7 @@ pub async fn run(
         id: String::new(),
         token: String::new(),
     };
-    match session.run(prev_session, &mut commands, &events).await {
+    match session.run(start, &mut commands, &events).await {
         Ok(end) => {
             let _ = events.send(end);
         }
@@ -141,13 +149,14 @@ impl Session {
     /// Runs the session until it ends, returning how.
     async fn run(
         &mut self,
-        prev_session: String,
+        start: StartIn,
         commands: &mut mpsc::UnboundedReceiver<Command>,
         events: &mpsc::UnboundedSender<Event>,
     ) -> Result<Event, Failure> {
         let create = ControlMsg {
             op: protocol::OP_CREATE.into(),
-            prev_session,
+            dir: start.dir,
+            prev_session: start.prev_session,
             ..Default::default()
         };
         let mut attachment = self.attach(create).await.map_err(Failure::Start)?;
@@ -494,7 +503,7 @@ mod tests {
         let machine = crate::daemon::machines(&dir).unwrap().remove(0);
         let (commands, rx) = mpsc::unbounded_channel();
         let (tx, mut events) = mpsc::unbounded_channel();
-        tokio::spawn(run(dir, machine.realm, String::new(), 80, 24, rx, tx));
+        tokio::spawn(run(dir, machine.realm, StartIn::default(), 80, 24, rx, tx));
         commands
             .send(Command::Input(b"echo deskconn-$((6*7)); exit 3\r".to_vec()))
             .unwrap();

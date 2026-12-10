@@ -20,7 +20,7 @@ pub use crate::app::ReviewApp;
 
 use crate::app::{
     ClearSelection, CopySelection, EditPath, NextCommit, NextFile, OpenRepository, PreviousCommit, PreviousFile,
-    Refresh, SelectAll,
+    Refresh, SelectAll, ToggleTerminal,
 };
 
 /// Readies the app to be shown: its keys. Its assets need `deskconn_ui::Assets`.
@@ -48,5 +48,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("alt-down", NextCommit, app),
         KeyBinding::new("[", PreviousCommit, app),
         KeyBinding::new("alt-up", PreviousCommit, app),
+        // The terminal's, in it as out of it, as VS Code's.
+        KeyBinding::new("ctrl-`", ToggleTerminal, Some("Review")),
     ]);
 }

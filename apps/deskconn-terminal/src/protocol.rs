@@ -47,7 +47,10 @@ pub struct ControlMsg {
     pub snapshot: usize,
     #[serde(default)]
     pub history_gap: bool,
-    /// In a create, a session whose shell's directory the new one starts in.
+    /// In a create, where the shell starts; unset, home.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub dir: String,
+    /// In a create with no dir, a session whose shell's directory the new one starts in.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub prev_session: String,
 }

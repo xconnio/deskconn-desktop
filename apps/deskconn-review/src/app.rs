@@ -11,6 +11,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use deskconn_daemon::{self as daemon, Machine};
+use deskconn_terminal::{Closed, TerminalView};
 use deskconn_ui::scrollbar::{ScrollbarDrag, horizontal_scrollbar, scrollbar};
 use deskconn_ui::theme;
 use deskconn_ui::widgets::{button, tooltip};
@@ -44,7 +45,8 @@ actions!(
         SelectAll,
         ClearSelection,
         NextCommit,
-        PreviousCommit
+        PreviousCommit,
+        ToggleTerminal
     ]
 );
 
@@ -59,6 +61,13 @@ const COMMITS_HEIGHT: f32 = 280.;
 const COMMITS_MIN_HEIGHT: f32 = 60.;
 /// The least room left below the list of commits, for the files.
 const FILES_MIN_HEIGHT: f32 = 160.;
+/// The terminal's height at first, and the least it's dragged to, in pixels at the usual zoom.
+const TERMINAL_HEIGHT: f32 = 260.;
+const TERMINAL_MIN_HEIGHT: f32 = 80.;
+/// The least room the terminal leaves the review above it.
+const REVIEW_MIN_HEIGHT: f32 = 200.;
+/// How long the sessions of the terminals are waited on to end, as the app goes.
+const QUIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 /// The list of commits and files' width.
 const FILES_WIDTH: Rems = rems_from_px(300.);
 /// A row's height.
@@ -169,6 +178,17 @@ pub struct ReviewApp {
     commits_height: f32,
     resizing: Option<(Pixels, f32)>,
     files_scroll_drag: ScrollbarDrag,
+    /// A terminal in each repository it was opened in, by the machine's realm and the
+    /// repository's top folder; and whether it's shown, below the review.
+    terminals: HashMap<(String, String), (Entity<TerminalView>, Subscription)>,
+    terminal_open: bool,
+    /// The repository the terminal shown is in, for it to stay while that's loaded again.
+    terminal_place: Option<(String, String)>,
+    terminal_label: std::cell::RefCell<Option<SharedString>>,
+    /// The terminal's height, in pixels at the usual zoom; and, while the divider above it is
+    /// dragged, where the drag started and the height then.
+    terminal_height: f32,
+    terminal_resizing: Option<(Pixels, f32)>,
     /// The reads ahead, stopped when the changes are loaded again.
     reads: Vec<tokio::task::JoinHandle<()>>,
 }
@@ -180,6 +200,10 @@ impl ReviewApp {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = State::load();
         let commits_height = state.commits_height.unwrap_or(COMMITS_HEIGHT).max(COMMITS_MIN_HEIGHT);
+        let terminal_height = state
+            .terminal_height
+            .unwrap_or(TERMINAL_HEIGHT)
+            .max(TERMINAL_MIN_HEIGHT);
         let focus = cx.focus_handle();
         let mut app = Self {
             dir: PathBuf::new(),
@@ -214,6 +238,12 @@ impl ReviewApp {
             commits_height,
             resizing: None,
             files_scroll_drag: ScrollbarDrag::default(),
+            terminals: HashMap::new(),
+            terminal_open: false,
+            terminal_place: None,
+            terminal_label: Default::default(),
+            terminal_height,
+            terminal_resizing: None,
             reads: Vec::new(),
         };
         match daemon::config_dir().and_then(|dir| Ok((daemon::machines(&dir)?, dir))) {
@@ -233,8 +263,223 @@ impl ReviewApp {
             }
             _ => app.edit_path(&EditPath, window, cx),
         }
-        cx.on_release(|this, _| this.stop_reads()).detach();
+        cx.on_release(|this, cx| {
+            this.stop_reads();
+            this.end_terminals(cx);
+        })
+        .detach();
         app
+    }
+
+    /// Shows the terminal, in the repository reviewed, or hides it.
+    fn toggle_terminal(&mut self, _: &ToggleTerminal, window: &mut Window, cx: &mut Context<Self>) {
+        if self.terminal_open {
+            self.back_from_terminal(window, cx);
+            self.terminal_open = false;
+        } else if let Some(terminal) = self.terminal(window, cx) {
+            self.terminal_open = true;
+            terminal.focus_handle(cx).focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// The terminal in the repository reviewed, started in its top folder on its machine if
+    /// there's none yet; none while there's no repository.
+    fn terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<TerminalView>> {
+        let key = self.terminal_key()?;
+        if let Some((terminal, _)) = self.terminals.get(&key) {
+            self.terminal_place = Some(key);
+            return Some(terminal.clone());
+        }
+        let repository = &self.opened()?.repository;
+        let (machine, root) = (repository.machine().clone(), repository.root.clone());
+        self.terminal_place = Some(key.clone());
+        let dir = self.dir.clone();
+        let terminal =
+            cx.new(|cx| TerminalView::in_dir(machine, dir, root, window, cx).expect("libghostty-vt is out of memory"));
+        let closed = cx.subscribe_in(&terminal, window, |this, terminal, _: &Closed, window, cx| {
+            // Its shell exited, or it was closed after it couldn't start one: it goes, and the
+            // panel with it if it's the one shown.
+            // Its session's ended already, or never started: its task needn't be waited for.
+            let _ = terminal.update(cx, |terminal, _| terminal.terminate());
+            this.terminals.retain(|_, (open, _)| open != terminal);
+            if this.terminal_open && this.terminal_key().is_none_or(|key| !this.terminals.contains_key(&key)) {
+                this.terminal_open = false;
+                this.focus.focus(window, cx);
+            }
+            cx.notify();
+        });
+        self.terminals.insert(key, (terminal.clone(), closed));
+        Some(terminal)
+    }
+
+    /// The machine's realm and the repository's top folder, of the repository reviewed; while
+    /// it's loaded again, of the one the terminal was in.
+    fn terminal_key(&self) -> Option<(String, String)> {
+        match &self.loaded {
+            Loaded::Opened(opened) => {
+                let repository = &opened.repository;
+                Some((repository.machine().realm.clone(), repository.root.clone()))
+            }
+            Loaded::Loading => self.terminal_place.clone(),
+            _ => None,
+        }
+    }
+
+    /// Ends the terminals' sessions as the app goes, waiting a little for the machines to hear
+    /// of it.
+    fn end_terminals(&mut self, cx: &mut App) {
+        let ending: Vec<_> = self
+            .terminals
+            .drain()
+            .filter_map(|(_, (terminal, _))| terminal.update(cx, |terminal, _| terminal.terminate()))
+            .collect();
+        if !ending.is_empty() {
+            daemon::runtime().block_on(async {
+                let _ = tokio::time::timeout(QUIT_TIMEOUT, futures::future::join_all(ending)).await;
+            });
+        }
+    }
+
+    /// Gives the review the keys back from the terminal shown, if it has them; and loads the
+    /// uncommitted changes again, if they're shown, for what may have been done in it.
+    fn back_from_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let in_terminal = self.terminal_open
+            && self
+                .terminal_key()
+                .and_then(|key| self.terminals.get(&key))
+                .is_some_and(|(terminal, _)| terminal.focus_handle(cx).contains_focused(window, cx));
+        if !in_terminal {
+            return;
+        }
+        if self
+            .opened()
+            .is_some_and(|opened| opened.commit.is_none() && !opened.listing_commit)
+        {
+            // Which also gives the review the keys.
+            self.load(true, window, cx);
+        } else {
+            self.focus.focus(window, cx);
+        }
+    }
+
+    /// The terminal's height, as the divider above it is dragged to y.
+    fn resize_terminal(&mut self, y: Pixels, window: &Window, cx: &mut Context<Self>) {
+        let Some((from, height)) = self.terminal_resizing else {
+            return;
+        };
+        let scale = to_pixels(rems_from_px(1.), window) / px(1.);
+        let most = (window.viewport_size().height / px(1.)) / scale - REVIEW_MIN_HEIGHT;
+        let height = (height - (y - from) / px(1.) / scale).clamp(TERMINAL_MIN_HEIGHT, most.max(TERMINAL_MIN_HEIGHT));
+        if height != self.terminal_height {
+            self.terminal_height = height;
+            cx.notify();
+        }
+    }
+
+    /// The divider let go: the terminal's height kept, for the next run.
+    fn finish_terminal_resize(&mut self, cx: &mut Context<Self>) {
+        if self.terminal_resizing.take().is_some() {
+            self.state.terminal_height = Some(self.terminal_height.round());
+            self.state.save();
+            cx.notify();
+        }
+    }
+
+    /// The bar along the bottom: hidden, the terminal's to open with a click; shown, its header,
+    /// naming where it is, with a button to hide it, and dragged to change its height; with
+    /// the terminal below it.
+    fn render_terminal(&self, terminal: Option<Entity<TerminalView>>, cx: &mut Context<Self>) -> AnyElement {
+        let open = terminal.is_some();
+        let resizing = self.terminal_resizing.is_some();
+        // Kept while the repository's loaded again, as the terminal is.
+        let place: Option<SharedString> = match self.opened() {
+            Some(opened) => {
+                let place: SharedString =
+                    format!("{} · {}", opened.repository.machine().label(), opened.repository.root).into();
+                self.terminal_label.replace(Some(place.clone()));
+                Some(place)
+            }
+            None if open => self.terminal_label.borrow().clone(),
+            None => None,
+        };
+        let shortcut = if cfg!(target_os = "macos") { "⌃`" } else { "Ctrl+`" };
+        let bar = div()
+            .id("review-terminal-bar")
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_2()
+            .h(rems_from_px(30.))
+            .pl_3()
+            .pr_1()
+            .border_t_1()
+            .border_color(if resizing { theme::selection() } else { theme::border() })
+            .bg(theme::titlebar())
+            .text_xs()
+            .text_color(theme::muted())
+            .whitespace_nowrap()
+            .child(
+                svg()
+                    .path("icons/terminal.svg")
+                    .flex_none()
+                    .size(rems_from_px(14.))
+                    .text_color(if open { theme::foreground() } else { theme::muted() }),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(if open { theme::foreground() } else { theme::muted() })
+                    .child("Terminal"),
+            )
+            .when(open, |bar| {
+                bar.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .children(place.clone()),
+                )
+                .child(
+                    button("review-terminal-hide", "icons/chevron-down.svg")
+                        .size(rems_from_px(24.))
+                        .tooltip(tooltip(format!("Hide the Terminal ({shortcut})")))
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(&ToggleTerminal, window, cx))),
+                )
+                .cursor_row_resize()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                        this.terminal_resizing = Some((event.position.y, this.terminal_height));
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+            })
+            .when(!open, |bar| {
+                bar.child(div().flex_1())
+                    .child(div().flex_none().pr_2().child(shortcut))
+                    .cursor_pointer()
+                    .hover(|bar| bar.bg(theme::tab_hover()))
+                    .tooltip(tooltip(format!(
+                        "Open a Terminal in {}",
+                        place.clone().unwrap_or_default()
+                    )))
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(&ToggleTerminal, window, cx)))
+            });
+        match terminal {
+            Some(terminal) => div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .w_full()
+                .h(rems_from_px(self.terminal_height))
+                .child(bar)
+                .child(div().flex_1().min_h_0().child(terminal))
+                .into_any_element(),
+            None => bar.into_any_element(),
+        }
     }
 
     /// Gives the app the keys: the path while there's nothing to review, else the files.
@@ -1544,7 +1789,8 @@ impl ReviewApp {
                     .flex()
                     .flex_col()
                     .flex_1()
-                    .min_h_0()
+                    // A few files' rows, before the commits give up room to them.
+                    .min_h(ROW_HEIGHT * 3.)
                     .child(list)
                     .child(scrollbar(
                         self.files_scroll.0.borrow().base_handle.clone(),
@@ -1690,7 +1936,8 @@ impl ReviewApp {
             .relative()
             .flex()
             .flex_col()
-            .flex_none()
+            .flex_shrink(1.)
+            .min_h(rems_from_px(COMMITS_MIN_HEIGHT))
             .h(height)
             .child(
                 div()
@@ -1731,7 +1978,14 @@ impl ReviewApp {
                     .when(resizing, |line| line.h(px(3.)).bg(theme::muted()))
                     .group_hover("review-commits-divider", |line| line.h(px(3.)).bg(theme::muted())),
             );
-        div().flex().flex_col().flex_none().child(list).child(divider)
+        // Shorter, when the terminal leaves too little room for it and the files.
+        div()
+            .flex()
+            .flex_col()
+            .flex_shrink(1.)
+            .min_h(rems_from_px(COMMITS_MIN_HEIGHT + 7.))
+            .child(list)
+            .child(divider)
     }
 
     /// The divider below the list of commits dragged to y: the list as much taller or shorter,
@@ -2363,7 +2617,12 @@ impl Focusable for ReviewApp {
 }
 
 impl Render for ReviewApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let terminal = if self.terminal_open {
+            self.terminal(window, cx)
+        } else {
+            None
+        };
         let body = match &self.loaded {
             Loaded::Nothing => self.render_empty(
                 Some((
@@ -2399,8 +2658,28 @@ impl Render for ReviewApp {
         div()
             .relative()
             .size_full()
+            .flex()
+            .flex_col()
             .bg(theme::background())
             .font_family(".SystemUIFont")
+            .key_context("Review")
+            .on_action(cx.listener(Self::toggle_terminal))
+            // A drag of the divider above the terminal goes on wherever the mouse goes in the app.
+            .when(self.terminal_resizing.is_some(), |review| {
+                review
+                    .cursor_row_resize()
+                    .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                        if event.pressed_button == Some(MouseButton::Left) {
+                            this.resize_terminal(event.position.y, window, cx);
+                        } else {
+                            this.finish_terminal_resize(cx);
+                        }
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.finish_terminal_resize(cx)),
+                    )
+            })
             .child(
                 div()
                     .id("review")
@@ -2430,9 +2709,20 @@ impl Render for ReviewApp {
                     .on_action(cx.listener(Self::clear_selection))
                     .on_action(cx.listener(Self::next_commit))
                     .on_action(cx.listener(Self::previous_commit))
-                    .size_full()
+                    // A click in the review takes the keys back from the terminal.
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| this.back_from_terminal(window, cx)),
+                    )
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
                     .child(body),
             )
+            .when(self.opened().is_some() || terminal.is_some(), |review| {
+                review.child(self.render_terminal(terminal, cx))
+            })
             .children(self.picker.as_ref().map(|(picker, _)| picker.clone()))
     }
 }
