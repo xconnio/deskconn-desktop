@@ -3,7 +3,10 @@
 mod desktop;
 mod state;
 
-use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions, point, prelude::*, px, size};
+use gpui::{
+    App, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions, point, prelude::*, px,
+    size,
+};
 
 use crate::desktop::Desktop;
 
@@ -32,6 +35,24 @@ fn main() {
         .with_assets(deskconn_ui::Assets)
         .run(|cx: &mut App| {
             deskconn_terminal::init(cx);
+            // Not Ctrl+B, which tmux and the shell have.
+            cx.bind_keys([KeyBinding::new(
+                if cfg!(target_os = "macos") {
+                    "cmd-shift-b"
+                } else {
+                    "ctrl-shift-b"
+                },
+                desktop::ToggleSidebar,
+                None,
+            )]);
+            // For when nothing in the window has the keys, and so the window doesn't see them.
+            cx.on_action(|action: &desktop::ToggleSidebar, cx| {
+                if let Some(window) = cx.active_window().and_then(|window| window.downcast::<Desktop>()) {
+                    window
+                        .update(cx, |desktop, window, cx| desktop.toggle_sidebar(action, window, cx))
+                        .ok();
+                }
+            });
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
