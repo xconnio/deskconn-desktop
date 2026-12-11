@@ -69,8 +69,10 @@ impl Focusable for AccountView {
 impl AccountView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
-        cx.on_focus_out(&focus, window, |_, _, _, cx| {
-            cx.emit(AccountEvent::Dismissed { refocus: false })
+        cx.on_focus_out(&focus, window, |view, _, _, cx| {
+            if !view.signing_in() {
+                cx.emit(AccountEvent::Dismissed { refocus: false })
+            }
         })
         .detach();
         let (dir, screen) = match deskconn_terminal::account::config_dir() {
@@ -152,8 +154,8 @@ impl AccountView {
         }
     }
 
-    /// Starts a login: the page to approve it at opens in the browser, and the screen shows it
-    /// and its code until it's approved.
+    /// Starts a login: the screen shows the page to approve it at, to open from there, and its
+    /// code until it's approved.
     fn sign_in(&mut self, cx: &mut Context<Self>) {
         let Some(dir) = self.dir.clone() else {
             return;
@@ -168,7 +170,6 @@ impl AccountView {
         self.task = Some(cx.spawn(async move |this, cx| {
             if let Some(prompt) = prompted.recv().await {
                 let shown = this.update(cx, |view, cx| {
-                    cx.open_url(&prompt.url);
                     view.screen = Screen::Waiting(prompt);
                     cx.notify();
                 });
@@ -232,6 +233,11 @@ impl AccountView {
         cx.notify();
     }
 
+    /// Whether a login is under way.
+    fn signing_in(&self) -> bool {
+        matches!(self.screen, Screen::Starting | Screen::Waiting(_))
+    }
+
     fn dismiss(&mut self, cx: &mut Context<Self>) {
         cx.emit(AccountEvent::Dismissed { refocus: true });
     }
@@ -278,11 +284,28 @@ impl AccountView {
                 .child(row().child(cancel_button(cx))),
             Screen::Waiting(prompt) => {
                 let url = prompt.url.clone();
+                let link_url = prompt.url.clone();
                 let code = prompt.code.clone();
                 body.child(text("Approve the login in your browser".into()))
-                    .child(hint(
-                        format!("If it didn't open, go to {} and enter this code:", prompt.url).into(),
-                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_1()
+                            .text_xs()
+                            .text_color(theme::muted())
+                            .child("Open")
+                            .child(
+                                div()
+                                    .id("account-link")
+                                    .text_color(theme::foreground())
+                                    .underline()
+                                    .cursor_pointer()
+                                    .child(SharedString::from(prompt.url.clone()))
+                                    .on_click(move |_, _, cx| cx.open_url(&link_url)),
+                            )
+                            .child("and enter this code:"),
+                    )
                     .child(
                         div()
                             .text_xl()
@@ -343,7 +366,13 @@ impl Render for AccountView {
             .border_color(theme::border())
             .rounded_lg()
             .shadow_lg()
-            .on_mouse_down_out(cx.listener(|view, _, _, cx| view.dismiss(cx)))
+            // A click outside closes it, but not while a login waits: that click is most often
+            // the one back into the window, from approving it in the browser.
+            .on_mouse_down_out(cx.listener(|view, _, _, cx| {
+                if !view.signing_in() {
+                    view.dismiss(cx)
+                }
+            }))
             // Clicks inside stay here, rather than reach the terminal under it.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
