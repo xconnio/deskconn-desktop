@@ -104,6 +104,12 @@ impl TerminalApp {
         workspace
     }
 
+    /// Lists the machines again, as signing in or out changes them.
+    pub fn reload_machines(&mut self, cx: &mut Context<Self>) {
+        self.load_machines();
+        cx.notify();
+    }
+
     /// Lists the machines again, as `desk ls` may have since.
     fn load_machines(&mut self) {
         match daemon::machines(&self.dir) {

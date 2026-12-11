@@ -1208,6 +1208,7 @@ dependencies = [
 name = "deskconn-desktop"
 version = "0.4.5"
 dependencies = [
+ "anyhow",
  "deskconn-terminal",
  "deskconn-ui",
  "dirs",
@@ -1215,6 +1216,7 @@ dependencies = [
  "gpui_platform",
  "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
