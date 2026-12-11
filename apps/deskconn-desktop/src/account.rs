@@ -8,9 +8,10 @@ use anyhow::Result;
 use deskconn_terminal::account::{Account, Daemon, LoginPrompt, Status};
 use deskconn_ui::theme;
 use deskconn_ui::widgets::{button, tooltip};
+use deskconn_ui::zoom::rems_from_px;
 use gpui::{
     App, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton, SharedString, Task,
-    Window, div, prelude::*, px,
+    Window, div, prelude::*,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -357,7 +358,7 @@ impl Render for AccountView {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
             .occlude()
-            .w(px(480.))
+            .w(rems_from_px(480.))
             .max_w_full()
             .flex()
             .flex_col()

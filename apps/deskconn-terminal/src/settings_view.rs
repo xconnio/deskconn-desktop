@@ -10,6 +10,7 @@ use crate::settings::Settings;
 use crate::terminal_view::set_font_size;
 use crate::theme::{self, Theme};
 use deskconn_ui::widgets::{button, tooltip};
+use deskconn_ui::zoom::rems_from_px;
 
 actions!(workspace, [OpenSettings]);
 
@@ -145,7 +146,7 @@ impl SettingsView {
         div()
             .flex()
             .gap_1()
-            .p(px(2.))
+            .p(rems_from_px(2.))
             .rounded_lg()
             .border_1()
             .border_color(theme::border())
@@ -170,7 +171,7 @@ impl SettingsView {
             .child(step("smaller", "icons/minus.svg", "Smaller", -1., size > min))
             .child(
                 div()
-                    .w(px(40.))
+                    .w(rems_from_px(40.))
                     .text_center()
                     .text_sm()
                     .text_color(theme::foreground())
@@ -185,7 +186,7 @@ impl SettingsView {
             .text_color(theme::foreground())
             .when(editing && self.selected, |text| text.bg(theme::selection()))
             .child(SharedString::from(self.draft.clone()));
-        let caret = div().w(px(1.)).h(px(16.)).bg(theme::foreground());
+        let caret = div().w(px(1.)).h(rems_from_px(16.)).bg(theme::foreground());
         div()
             .flex()
             .items_center()
@@ -197,8 +198,8 @@ impl SettingsView {
                     .flex()
                     .items_center()
                     .justify_end()
-                    .w(px(96.))
-                    .h(px(28.))
+                    .w(rems_from_px(96.))
+                    .h(rems_from_px(28.))
                     .px_2()
                     .rounded_md()
                     .border_1()
@@ -259,7 +260,7 @@ impl Render for SettingsView {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
             .occlude()
-            .w(px(480.))
+            .w(rems_from_px(480.))
             .max_w_full()
             .flex()
             .flex_col()

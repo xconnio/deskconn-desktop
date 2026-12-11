@@ -22,7 +22,7 @@ const DESKTOP_ENTRY: deskconn_ui::desktop::Entry = deskconn_ui::desktop::Entry {
     name: "DeskConn",
     generic_name: "",
     comment: "Your DeskConn machines, in one window",
-    keywords: "deskconn;remote;terminal;ssh;",
+    keywords: "deskconn;remote;terminal;ssh;review;git;diff;",
     icon: include_bytes!("../assets/icon.png"),
     categories: "Network;RemoteAccess;",
 };
@@ -35,6 +35,7 @@ fn main() {
     gpui_platform::application()
         .with_assets(deskconn_ui::Assets)
         .run(|cx: &mut App| {
+            deskconn_ui::zoom::init(cx);
             deskconn_terminal::init(cx);
             // Not Ctrl+B, which tmux and the shell have.
             cx.bind_keys([KeyBinding::new(
@@ -54,6 +55,7 @@ fn main() {
                         .ok();
                 }
             });
+            deskconn_review::init(cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();

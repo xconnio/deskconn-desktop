@@ -13,6 +13,8 @@ pub struct State {
     /// Whether the sidebar is hidden, for the one app shown to have the window. It comes back
     /// collapsed or not, as it was.
     pub sidebar_hidden: bool,
+    /// The app last shown, by its id, to show again; empty for the first.
+    pub app: String,
 }
 
 impl State {

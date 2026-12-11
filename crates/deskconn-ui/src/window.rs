@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Bounds, BoxShadow, CursorStyle, Decorations, HitboxBehavior, MouseButton, MouseDownEvent, Pixels,
-    ResizeEdge, Stateful, Tiling, Window, WindowButton, WindowButtonLayout, WindowControlArea, canvas, div, hsla,
+    Rems, ResizeEdge, Stateful, Tiling, Window, WindowButton, WindowButtonLayout, WindowControlArea, canvas, div, hsla,
     point, prelude::*, px,
 };
 
@@ -25,7 +25,7 @@ const RESIZE_CORNER: Pixels = px(8.);
 pub const ROUNDING: Pixels = px(10.);
 
 /// A title bar's height. Tabs in it stand on its bottom.
-pub const TITLE_BAR_HEIGHT: Pixels = px(42.);
+pub const TITLE_BAR_HEIGHT: Rems = crate::zoom::rems_from_px(42.);
 
 /// A title bar, or the part of one beside a sidebar: a row with a line along its bottom, which
 /// moves the window by its empty room. Its corners that are the window's are rounded with it.
@@ -248,7 +248,7 @@ pub fn window_controls(
                 .flex()
                 .items_center()
                 .justify_center()
-                .w(px(46.))
+                .w(crate::zoom::rems_from_px(46.))
                 .h_full()
                 .text_color(theme::muted())
                 .window_control_area(area)

@@ -116,6 +116,14 @@ pub fn titlebar() -> Hsla {
     rgb(colors().titlebar).into()
 }
 
+/// A panel beside the content, as a list to pick from: nearer the title bar's shade than the
+/// background's, set apart from the content.
+pub fn panel() -> Hsla {
+    let (dark, light) = (colors().titlebar, colors().background);
+    let mix = |shift: u32| ((((dark >> shift) & 0xff) * 3 + ((light >> shift) & 0xff)) / 4) << shift;
+    rgb(mix(16) | mix(8) | mix(0)).into()
+}
+
 pub fn tab_active() -> Hsla {
     rgb(colors().tab_active).into()
 }

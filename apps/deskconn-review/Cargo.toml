@@ -1,0 +1,26 @@
+[package]
+name = "deskconn-review"
+version.workspace = true
+description = "Review the changes in a git repository on your DeskConn machines"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# The app as a library, for DeskConn Desktop to show; it runs alone later.
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+anyhow.workspace = true
+deskconn-daemon.workspace = true
+deskconn-terminal.workspace = true
+deskconn-ui.workspace = true
+dirs.workspace = true
+futures.workspace = true
+gpui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+similar.workspace = true
+tokio.workspace = true

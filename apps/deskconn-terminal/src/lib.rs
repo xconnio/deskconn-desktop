@@ -3,9 +3,7 @@
 //! `TerminalApp` is the app, for a window to show: `run` shows it alone, in a window of its own,
 //! and other apps can show it among theirs, once they've called `init`.
 
-pub mod account;
 mod app;
-mod daemon;
 mod keys;
 mod links;
 mod mouse;
@@ -20,8 +18,6 @@ mod standalone;
 mod terminal_view;
 mod theme;
 
-use std::sync::LazyLock;
-
 use gpui::{
     App, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions, point, prelude::*, px,
     size,
@@ -29,14 +25,13 @@ use gpui::{
 
 pub use crate::app::{Emptied, TerminalApp};
 pub use crate::settings_view::{Dismissed, OpenSettings, SettingsView};
+pub use crate::terminal_view::{Closed, TerminalView};
 
 use crate::app::{
     ActivateTab, CloseTab, GroupTabsByMachine, MoveTabLeft, MoveTabRight, NewTab, NewTabOn, NextTab, PreviousTab,
 };
 use crate::standalone::Standalone;
-use crate::terminal_view::{
-    Clear, Copy, DecreaseFontSize, FindText, IncreaseFontSize, Paste, Reset, ResetFontSize, SelectAll,
-};
+use crate::terminal_view::{Clear, Copy, FindText, Paste, Reset, SelectAll};
 use deskconn_ui::Quit;
 
 /// The window's app ID, by which a desktop knows the app, and finds its icon.
@@ -55,17 +50,9 @@ const DESKTOP_ENTRY: deskconn_ui::desktop::Entry = deskconn_ui::desktop::Entry {
     categories: "System;TerminalEmulator;",
 };
 
-/// The runtime the sessions' connections run on.
-pub fn runtime() -> &'static tokio::runtime::Runtime {
-    static RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .expect("start the async runtime")
-    });
-    &RUNTIME
-}
+/// The daemon, and the runtime the sessions' connections run on, which the apps share.
+use deskconn_daemon as daemon;
+pub use deskconn_daemon::{account, runtime};
 
 /// Runs the app alone, in a window of its own, until it's quit.
 pub fn run() {
@@ -76,6 +63,7 @@ pub fn run() {
     gpui_platform::application()
         .with_assets(deskconn_ui::Assets)
         .run(|cx: &mut App| {
+            deskconn_ui::zoom::init(cx);
             init(cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
@@ -145,17 +133,15 @@ fn bind_keys(cx: &mut App) {
             KeyBinding::new("cmd-alt-k", Reset, Some("Terminal")),
             KeyBinding::new("cmd-v", Paste, Some("Terminal")),
             KeyBinding::new("cmd-a", SelectAll, Some("Terminal")),
-            KeyBinding::new("cmd-=", IncreaseFontSize, Some("Terminal")),
-            KeyBinding::new("cmd-+", IncreaseFontSize, Some("Terminal")),
-            KeyBinding::new("cmd--", DecreaseFontSize, Some("Terminal")),
-            KeyBinding::new("cmd-0", ResetFontSize, Some("Terminal")),
         ]);
     } else {
         cx.bind_keys([
             KeyBinding::new("ctrl-shift-t", NewTab, app),
             KeyBinding::new("ctrl-shift-k", NewTabOn, app),
-            // Only once the last tab is closed, as programs in a terminal may take Ctrl+Q.
-            KeyBinding::new("ctrl-q", Quit, Some("Home")),
+            // Ctrl+Q anywhere but in a terminal, whose programs may take it; Ctrl+Shift+Q, as
+            // GNOME Terminal's, in one too.
+            KeyBinding::new("ctrl-q", Quit, Some("!Terminal")),
+            KeyBinding::new("ctrl-shift-q", Quit, None),
             KeyBinding::new("ctrl-shift-w", CloseTab, app),
             KeyBinding::new("ctrl-,", OpenSettings, None),
             KeyBinding::new("ctrl-pagedown", NextTab, app),
@@ -176,15 +162,11 @@ fn bind_keys(cx: &mut App) {
             KeyBinding::new("ctrl-shift-a", SelectAll, Some("Terminal")),
             KeyBinding::new("ctrl-shift-l", Clear, Some("Terminal")),
             KeyBinding::new("ctrl-shift-alt-l", Reset, Some("Terminal")),
-            KeyBinding::new("ctrl-=", IncreaseFontSize, Some("Terminal")),
-            KeyBinding::new("ctrl-+", IncreaseFontSize, Some("Terminal")),
-            KeyBinding::new("ctrl--", DecreaseFontSize, Some("Terminal")),
-            KeyBinding::new("ctrl-0", ResetFontSize, Some("Terminal")),
         ]);
     }
 
     // The first tabs by number: Alt+1 to Alt+9, and Alt+0 for the tenth; on macOS, Cmd+1 to
-    // Cmd+9, as Cmd+0 resets the font size there.
+    // Cmd+9, as Cmd+0 resets the zoom there.
     let tab_keys: &[&str] = if cfg!(target_os = "macos") {
         &[
             "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9",

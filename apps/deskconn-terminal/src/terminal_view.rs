@@ -29,26 +29,15 @@ use crate::keys::KeyEncoder;
 use crate::mouse::{self, MouseEncoder};
 use crate::search::Find;
 use crate::selection::{self, Autoscroll, GridPosition, Link, Selector, UNIT};
-use crate::session::{self, Command, Event};
+use crate::session::{self, Command, Event, StartIn};
 use crate::settings::Settings;
 use crate::settings_view::OpenSettings;
 use crate::theme::{self, Theme};
 use deskconn_ui::widgets::{shortcut_label, tooltip};
+use deskconn_ui::zoom::{self, rems_from_px, to_pixels};
+use gpui::Rems;
 
-actions!(
-    terminal,
-    [
-        Copy,
-        FindText,
-        Paste,
-        SelectAll,
-        Clear,
-        Reset,
-        IncreaseFontSize,
-        DecreaseFontSize,
-        ResetFontSize
-    ]
-);
+actions!(terminal, [Copy, FindText, Paste, SelectAll, Clear, Reset]);
 
 const LINE_HEIGHT: f32 = 1.3;
 /// How long the terminal's size has to stay the same before the shell is told of it.
@@ -58,11 +47,11 @@ const BLINK_INTERVAL: Duration = Duration::from_millis(530);
 /// How long the cursor blinks after the last key, as GNOME has it, before it stays shown.
 const BLINK_TIMEOUT: Duration = Duration::from_secs(10);
 /// The room around the terminal's text, and above it.
-const PADDING: Pixels = px(8.);
-const PADDING_TOP: Pixels = px(4.);
+const PADDING: Rems = rems_from_px(8.);
+const PADDING_TOP: Rems = rems_from_px(4.);
 /// The scrollbar's width, within the terminal's right padding, and its thumb's least height.
-const SCROLLBAR_WIDTH: Pixels = px(6.);
-const SCROLLBAR_MIN_THUMB: Pixels = px(48.);
+const SCROLLBAR_WIDTH: Rems = rems_from_px(6.);
+const SCROLLBAR_MIN_THUMB: Rems = rems_from_px(48.);
 /// The lines a notch of the mouse wheel scrolls, as GPUI has it.
 const WHEEL_LINES: f32 = 3.;
 /// How often a selection dragged past the top or bottom scrolls, about once a frame.
@@ -76,7 +65,8 @@ const AUTOSCROLL_EDGE_SPEED: f32 = 100.;
 const AUTOSCROLL_MAX_SPEED: f32 = 600.;
 
 fn font_size(cx: &App) -> Pixels {
-    px(Settings::get(cx).font_size)
+    // Zoomed with the rest of the app.
+    px(Settings::get(cx).font_size * zoom::zoom(cx))
 }
 
 /// Sets every terminal's font size, to keep.
@@ -124,8 +114,8 @@ pub struct TerminalView {
     /// Whether the current attachment takes a direct path.
     pub connection: Option<bool>,
     restoring: bool,
-    /// The session whose shell's directory this one starts in, if any.
-    prev_session: String,
+    /// Where the shell starts.
+    start: StartIn,
     focus: FocusHandle,
     find: Option<Find>,
     /// The title the shell set, if any.
@@ -193,6 +183,45 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> ghostty_vt::error::Result<Self> {
+        Self::starting(
+            machine,
+            dir,
+            StartIn {
+                prev_session,
+                ..StartIn::default()
+            },
+            window,
+            cx,
+        )
+    }
+
+    /// Starts a new session on machine, through the daemon of dir, in start_dir there.
+    pub fn in_dir(
+        machine: Machine,
+        dir: PathBuf,
+        start_dir: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> ghostty_vt::error::Result<Self> {
+        Self::starting(
+            machine,
+            dir,
+            StartIn {
+                dir: start_dir,
+                ..StartIn::default()
+            },
+            window,
+            cx,
+        )
+    }
+
+    fn starting(
+        machine: Machine,
+        dir: PathBuf,
+        start: StartIn,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> ghostty_vt::error::Result<Self> {
         let (cols, rows) = (80, 24);
         let mut term = Terminal::new(Options {
             cols,
@@ -225,7 +254,7 @@ impl TerminalView {
             session_id: None,
             connection: None,
             restoring: false,
-            prev_session,
+            start,
             focus,
             find: None,
             title: None,
@@ -264,8 +293,8 @@ impl TerminalView {
         self.commands = commands;
         let dir = self.dir.clone();
         let realm = self.machine.realm.clone();
-        let prev_session = self.prev_session.clone();
-        self.session = Some(crate::runtime().spawn(session::run(dir, realm, prev_session, cols, rows, rx, tx)));
+        let start = self.start.clone();
+        self.session = Some(crate::runtime().spawn(session::run(dir, realm, start, cols, rows, rx, tx)));
         cx.spawn(async move |this, cx| {
             while let Some(event) = events.recv().await {
                 // Take in what's arrived since in one go, and draw once.
@@ -558,8 +587,8 @@ impl TerminalView {
                 .items_center()
                 .justify_center()
                 .flex_none()
-                .size(px(28.))
-                .text_size(px(20.))
+                .size(rems_from_px(28.))
+                .text_size(rems_from_px(20.))
                 .rounded_md()
                 .hover(|button| button.bg(theme::tab_hover()))
                 .tooltip(tooltip(description))
@@ -597,7 +626,7 @@ impl TerminalView {
                             .flex()
                             .items_center()
                             .when(focused && find.query.is_empty(), |input| {
-                                input.child(div().w(px(1.)).h(px(14.)).mr_1().bg(theme::foreground()))
+                                input.child(div().w(px(1.)).h(rems_from_px(14.)).mr_1().bg(theme::foreground()))
                             })
                             .child(
                                 div()
@@ -613,14 +642,14 @@ impl TerminalView {
                                     }),
                             )
                             .when(focused && !find.query.is_empty() && !find.replace_query, |input| {
-                                input.child(div().flex_none().w(px(1.)).h(px(14.)).bg(theme::foreground()))
+                                input.child(div().flex_none().w(px(1.)).h(rems_from_px(14.)).bg(theme::foreground()))
                             }),
                     ),
             )
             .child(div().flex_none().text_sm().child(find.status()))
             .child(
                 button("find-older", "↑", "Older match")
-                    .text_size(px(16.))
+                    .text_size(rems_from_px(16.))
                     .on_click(cx.listener(|view, _, _, cx| {
                         if let Some(find) = &mut view.find {
                             find.navigate(&view.term, true);
@@ -630,7 +659,7 @@ impl TerminalView {
             )
             .child(
                 button("find-newer", "↓", "Newer match")
-                    .text_size(px(16.))
+                    .text_size(rems_from_px(16.))
                     .on_click(cx.listener(|view, _, _, cx| {
                         if let Some(find) = &mut view.find {
                             find.navigate(&view.term, false);
@@ -738,7 +767,7 @@ impl TerminalView {
                     div()
                         .id("terminal-menu")
                         .occlude()
-                        .min_w(px(200.))
+                        .min_w(rems_from_px(200.))
                         .p_1()
                         .bg(theme::titlebar())
                         .border_1()
@@ -1107,7 +1136,7 @@ impl TerminalView {
         focused: bool,
         window: &mut Window,
     ) -> ghostty_vt::error::Result<Layout> {
-        let scrollbar = self.scrollbar(bounds);
+        let scrollbar = self.scrollbar(bounds, window);
         let link = self.link_underline(bounds, cell);
         let matches = self
             .find
@@ -1266,7 +1295,8 @@ impl TerminalView {
     }
 
     /// The scrollbar, in the padding right of bounds, when there's scrollback to scroll through.
-    fn scrollbar(&self, bounds: Bounds<Pixels>) -> Option<Scrollbar> {
+    fn scrollbar(&self, bounds: Bounds<Pixels>, window: &Window) -> Option<Scrollbar> {
+        let width = to_pixels(SCROLLBAR_WIDTH, window);
         let bar = self.term.scrollbar().ok()?;
         let rows = bar.total.saturating_sub(bar.len);
         if rows == 0 {
@@ -1275,22 +1305,22 @@ impl TerminalView {
         // Kept off the bottom edge, where the window's corner is rounded.
         let track = Bounds::new(
             point(bounds.right() + px(1.), bounds.top()),
-            size(SCROLLBAR_WIDTH, bounds.size.height - px(6.)),
+            size(width, bounds.size.height - px(6.)),
         );
         let track_height = f32::from(track.size.height);
         let height = (track_height * bar.len as f32 / bar.total as f32)
-            .max(f32::from(SCROLLBAR_MIN_THUMB))
+            .max(f32::from(to_pixels(SCROLLBAR_MIN_THUMB, window)))
             .min(track_height);
         let top = track.top() + px((track_height - height) * bar.offset as f32 / rows as f32);
         Some(Scrollbar {
             // All of the padding beside the grid, from top to bottom, so that the thumb can be
             // grabbed at the very edge and corner of the screen when the window is maximized.
             target: Bounds::from_corners(
-                point(bounds.right(), bounds.top() - PADDING_TOP),
-                point(bounds.right() + PADDING, bounds.bottom()),
+                point(bounds.right(), bounds.top() - to_pixels(PADDING_TOP, window)),
+                point(bounds.right() + to_pixels(PADDING, window), bounds.bottom()),
             ),
             track,
-            thumb: Bounds::new(point(track.left(), top), size(SCROLLBAR_WIDTH, px(height))),
+            thumb: Bounds::new(point(track.left(), top), size(width, px(height))),
             rows,
         })
     }
@@ -1410,9 +1440,6 @@ impl Render for TerminalView {
             .on_modifiers_changed(cx.listener(|view, event: &ModifiersChangedEvent, window, cx| {
                 view.hover(window.mouse_position(), event.modifiers, cx)
             }))
-            .on_action(|_: &IncreaseFontSize, _, cx| set_font_size(Settings::get(cx).font_size + 1., cx))
-            .on_action(|_: &DecreaseFontSize, _, cx| set_font_size(Settings::get(cx).font_size - 1., cx))
-            .on_action(|_: &ResetFontSize, _, cx| set_font_size(Settings::default().font_size, cx))
             .on_scroll(cx.listener(Self::scroll_wheel))
             .on_mouse_down(
                 MouseButton::Left,
@@ -1609,7 +1636,7 @@ fn paint_scrollbar(bar: Scrollbar, hitbox: Hitbox, view: &Entity<TerminalView>, 
     } else {
         0.2
     };
-    window.paint_quad(fill(bar.thumb, hsla(0., 0., 1., opacity)).corner_radii(SCROLLBAR_WIDTH / 2.));
+    window.paint_quad(fill(bar.thumb, hsla(0., 0., 1., opacity)).corner_radii(bar.thumb.size.width / 2.));
 
     let grabbed = view.clone();
     window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {

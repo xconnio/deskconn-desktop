@@ -7,6 +7,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use deskconn_ui::widgets::{button, live_tooltip, shortcut_label, tooltip};
+use deskconn_ui::zoom::rems_from_px;
+use gpui::Rems;
 use gpui::{
     AnyElement, App, Bounds, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable, KeyContext, KeyDownEvent,
     MouseButton, MouseDownEvent, Pixels, Point, SharedString, Window, actions, anchored, canvas, deferred, div,
@@ -38,7 +40,7 @@ actions!(
 pub struct ActivateTab(pub usize);
 
 /// A tab's width, while there's room for the tabs.
-const TAB_WIDTH: Pixels = px(240.);
+const TAB_WIDTH: Rems = rems_from_px(240.);
 /// How long closing the window waits for the sessions to end.
 const QUIT_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -364,7 +366,7 @@ impl TerminalApp {
             if !any_tabs {
                 button
             } else {
-                button.self_end().mb(px(4.))
+                button.self_end().mb(rems_from_px(4.))
             }
         };
         div()
@@ -412,7 +414,7 @@ impl TerminalApp {
                     .when(self.menu, |button| button.child(self.render_menu(window, cx))),
             )
             // Room to drag the window by, however many tabs there are; a tab dropped here goes last.
-            .child(div().flex_1().min_w(px(48.)).h_full().on_drop(cx.listener(
+            .child(div().flex_1().min_w(rems_from_px(48.)).h_full().on_drop(cx.listener(
                 |this, dragged: &DraggedTab, window, cx| {
                     let last = this.tabs.len().saturating_sub(1);
                     this.move_tab(dragged.index, last, window, cx)
@@ -439,12 +441,12 @@ impl TerminalApp {
             .flex_row()
             .items_center()
             .gap_2()
-            .h(px(36.))
+            .h(rems_from_px(36.))
             // All the same width, whatever their titles, shrinking together when they don't fit,
             // so that a tab doesn't grow as its shell sets its title.
             .w(TAB_WIDTH)
             .flex_shrink(1.)
-            .min_w(px(72.))
+            .min_w(rems_from_px(72.))
             .pl_3()
             .pr_1()
             .rounded_t_md()
@@ -577,7 +579,7 @@ impl TerminalApp {
                 div()
                     .id("terminal-tab-menu")
                     .occlude()
-                    .w(px(320.))
+                    .w(rems_from_px(320.))
                     .p_1()
                     .bg(theme::titlebar())
                     .border_1()
@@ -665,8 +667,8 @@ impl TerminalApp {
                 div()
                     .id("machine-menu")
                     .occlude()
-                    .mt(px(30.))
-                    .min_w(px(200.))
+                    .mt(rems_from_px(30.))
+                    .min_w(rems_from_px(200.))
                     .p_1()
                     .bg(theme::titlebar())
                     .border_1()
@@ -687,7 +689,7 @@ impl TerminalApp {
                     .when_some(empty, |menu, (color, message)| {
                         menu.child(
                             div()
-                                .max_w(px(320.))
+                                .max_w(rems_from_px(320.))
                                 .px_3()
                                 .py_1p5()
                                 .text_sm()
@@ -721,7 +723,7 @@ impl TerminalApp {
                 let machine = machine.clone();
                 div()
                     .id(("open", index))
-                    .w(px(320.))
+                    .w(rems_from_px(320.))
                     .px_4()
                     .py_2()
                     .rounded_lg()
@@ -773,7 +775,7 @@ impl Render for TerminalApp {
                 content.child(
                     div()
                         .absolute()
-                        .top(px(12.))
+                        .top(rems_from_px(12.))
                         .left_0()
                         .right_0()
                         .flex()
@@ -797,7 +799,7 @@ impl Render for DraggedTab {
         div()
             .flex()
             .items_center()
-            .h(px(36.))
+            .h(rems_from_px(36.))
             .w(TAB_WIDTH)
             .px_3()
             .rounded_md()

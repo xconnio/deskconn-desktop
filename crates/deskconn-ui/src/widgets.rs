@@ -2,19 +2,20 @@
 
 use std::rc::Rc;
 
-use gpui::{App, Context, MouseButton, Pixels, SharedString, TextRun, Window, div, font, prelude::*, px, svg};
+use gpui::{App, Context, MouseButton, Pixels, Rems, SharedString, TextRun, Window, div, font, prelude::*, px, svg};
 
 use crate::theme;
+use crate::zoom::{rems_from_px, to_pixels};
 
 /// The most of a label a tooltip shows: a tab's title, say, which programs can set to any length.
 const TOOLTIP_CHARS: usize = 200;
 
 /// A tooltip's widest, and the room around its text.
-const TOOLTIP_WIDTH: Pixels = px(480.);
-const TOOLTIP_PADDING: Pixels = px(8.);
-const TOOLTIP_TEXT: Pixels = px(14.);
+const TOOLTIP_WIDTH: Rems = rems_from_px(480.);
+const TOOLTIP_PADDING: Rems = rems_from_px(8.);
+const TOOLTIP_TEXT: Rems = rems_from_px(14.);
 /// How far below the pointer's tip a tooltip goes, to be clear of the pointer.
-const TOOLTIP_BELOW: Pixels = px(20.);
+const TOOLTIP_BELOW: Rems = rems_from_px(20.);
 
 /// What a tooltip says, read as it's drawn: nothing while it's hidden, as when another
 /// tooltip takes its place, or once what it was for is gone.
@@ -93,10 +94,11 @@ impl Render for Tooltip {
         };
         let text = window
             .text_system()
-            .shape_line(label.clone(), TOOLTIP_TEXT, &[run], None);
+            .shape_line(label.clone(), to_pixels(TOOLTIP_TEXT, window), &[run], None);
         // Its width is set to what's measured, rounded up so that the text isn't wrapped for a
         // fraction of a pixel, so as to know how far to move it to be centered.
-        let width = (text.width.ceil() + (TOOLTIP_PADDING + px(1.)) * 2.).min(TOOLTIP_WIDTH);
+        let padding = to_pixels(TOOLTIP_PADDING, window);
+        let width = (text.width.ceil() + (padding + px(1.)) * 2.).min(to_pixels(TOOLTIP_WIDTH, window));
         let shift = tooltip_shift(self.pointer, width, window.viewport_size().width);
         div().pt(TOOLTIP_BELOW).child(
             div()
@@ -129,7 +131,7 @@ pub fn button(id: impl Into<gpui::ElementId>, icon: &'static str) -> gpui::State
         .items_center()
         .justify_center()
         .flex_none()
-        .size(px(28.))
+        .size(rems_from_px(28.))
         .rounded_md()
         .hover(|button| button.bg(theme::tab_hover()))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -138,7 +140,7 @@ pub fn button(id: impl Into<gpui::ElementId>, icon: &'static str) -> gpui::State
         .child(
             svg()
                 .path(icon)
-                .size(px(16.))
+                .size(rems_from_px(16.))
                 .text_color(theme::muted())
                 .group_hover("button", |icon| icon.text_color(theme::foreground())),
         )
