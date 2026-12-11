@@ -3,6 +3,7 @@
 //! `TerminalApp` is the app, for a window to show: `run` shows it alone, in a window of its own,
 //! and other apps can show it among theirs, once they've called `init`.
 
+pub mod account;
 mod app;
 mod daemon;
 mod keys;

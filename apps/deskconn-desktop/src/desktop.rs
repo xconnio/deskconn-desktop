@@ -1,6 +1,7 @@
 //! The window: the apps in a sidebar, and the one picked beside it, with its row in the title
 //! bar.
 
+use crate::account::{AccountEvent, AccountView};
 use crate::state::State;
 use deskconn_terminal::{Dismissed, OpenSettings, SettingsView, TerminalApp};
 use deskconn_ui::Quit;
@@ -74,6 +75,11 @@ pub struct Desktop {
     /// Whether the settings screen was open as the Settings entry was pressed: the press closes
     /// it, being outside it, and the click is then to leave it closed.
     settings_open_at_press: bool,
+    /// The account screen, kept while it's closed for a login to go on meanwhile, whether it's
+    /// open, and whether it was as its entry was pressed, as for the settings.
+    account: Entity<AccountView>,
+    account_open: bool,
+    account_open_at_press: bool,
     /// Whether the sidebar shows only the apps' icons, and whether it's hidden, as they were
     /// left on the last run.
     collapsed: bool,
@@ -93,11 +99,36 @@ impl Desktop {
         cx.observe_button_layout_changed(window, |_, _, cx| cx.notify())
             .detach();
         let state = State::load();
+        let account = cx.new(|cx| AccountView::new(window, cx));
+        // Its entry says who's signed in.
+        cx.observe(&account, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(
+            &account,
+            window,
+            |this, _, event: &AccountEvent, window, cx| match event {
+                AccountEvent::Dismissed { refocus } => {
+                    this.account_open = false;
+                    if *refocus {
+                        this.show(this.selected, window, cx);
+                    }
+                    cx.notify();
+                }
+                AccountEvent::Changed => {
+                    if let Some(app) = &this.terminal {
+                        app.update(cx, |app, cx| app.reload_machines(cx));
+                    }
+                }
+            },
+        )
+        .detach();
         let mut desktop = Self {
             selected: AppKind::Terminal,
             terminal: None,
             settings: None,
             settings_open_at_press: false,
+            account,
+            account_open: false,
+            account_open_at_press: false,
             collapsed: state.sidebar_collapsed,
             hidden: state.sidebar_hidden,
             sidebar_menu: None,
@@ -148,7 +179,20 @@ impl Desktop {
         if let Some(app) = &self.terminal {
             app.update(cx, |app, cx| app.close_popups(cx));
         }
+        self.account_open = false;
         settings.read(cx).focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    /// Opens the account screen, asking the daemon again who's signed in.
+    fn open_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings = None;
+        if let Some(app) = &self.terminal {
+            app.update(cx, |app, cx| app.close_popups(cx));
+        }
+        self.account_open = true;
+        self.account.update(cx, |account, cx| account.refresh(cx));
+        self.account.read(cx).focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 
@@ -185,6 +229,7 @@ impl Desktop {
     /// outside them would, and gives it the keys.
     fn open_sidebar_menu(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         self.settings = None;
+        self.account_open = false;
         if let Some(app) = &self.terminal {
             app.update(cx, |app, cx| app.close_popups(cx));
         }
@@ -425,6 +470,21 @@ impl Desktop {
         });
         // The entry opens the settings, or closes them if they're open. Its press is seen before
         // the screen's, which closes it.
+        let account = item(
+            "account",
+            "icons/user.svg",
+            self.account.read(cx).label(),
+            self.account_open,
+            collapsed,
+        )
+        .capture_any_mouse_down(cx.listener(|this, _, _, _| {
+            this.account_open_at_press = this.account_open;
+        }))
+        .on_click(cx.listener(|this, _, window, cx| {
+            if !std::mem::take(&mut this.account_open_at_press) {
+                this.open_account(window, cx);
+            }
+        }));
         let settings = item(
             "settings",
             "icons/settings.svg",
@@ -488,7 +548,16 @@ impl Desktop {
                             .children(apps),
                     )
                     .child(div().flex_1())
-                    .child(div().px(SIDEBAR_ICON_LEFT - ITEM_PADDING).pb_3().child(settings)),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .px(SIDEBAR_ICON_LEFT - ITEM_PADDING)
+                            .pb_3()
+                            .child(account)
+                            .child(settings),
+                    ),
             )
             .children(
                 self.sidebar_menu
@@ -524,15 +593,16 @@ impl Desktop {
     }
 }
 
-/// An entry in the sidebar: an app, or the settings. Collapsed, it's only its icon, where it is
-/// expanded, with its label in a tooltip.
+/// An entry in the sidebar: an app, the account or the settings. Collapsed, it's only its icon,
+/// where it is expanded, with its label in a tooltip.
 fn item(
     id: &'static str,
     icon: &'static str,
-    label: &'static str,
+    label: impl Into<SharedString>,
     selected: bool,
     collapsed: bool,
 ) -> Stateful<gpui::Div> {
+    let label = label.into();
     div()
         .id(SharedString::from(id))
         .group(id)
@@ -547,7 +617,7 @@ fn item(
         .h(px(44.))
         .px(ITEM_PADDING)
         .when(collapsed, |item| {
-            item.w(SIDEBAR_ICON + ITEM_PADDING * 2.).tooltip(tooltip(label))
+            item.w(SIDEBAR_ICON + ITEM_PADDING * 2.).tooltip(tooltip(label.clone()))
         })
         .when(selected, |item| {
             item.bg(theme::tab_active()).font_weight(FontWeight::MEDIUM)
@@ -563,7 +633,7 @@ fn item(
                 .text_color(if selected { theme::foreground() } else { theme::muted() })
                 .group_hover(id, |icon| icon.text_color(theme::foreground())),
         )
-        .when(!collapsed, |item| item.child(label))
+        .when(!collapsed, |item| item.child(div().truncate().child(label)))
 }
 
 impl Render for Desktop {
@@ -622,19 +692,8 @@ impl Render for Desktop {
             .relative()
             .child(title_bar)
             .child(div().flex_1().min_h_0().children(self.body()))
-            .when_some(self.settings.clone(), |main, settings| {
-                main.child(
-                    div()
-                        .absolute()
-                        .top(TITLE_BAR_HEIGHT + px(48.))
-                        .left_0()
-                        .right_0()
-                        .flex()
-                        .justify_center()
-                        .px_4()
-                        .child(settings),
-                )
-            });
+            .when_some(self.settings.clone(), |main, settings| main.child(over_app(settings)))
+            .when(self.account_open, |main| main.child(over_app(self.account.clone())));
         let content = div()
             .id("desktop")
             .on_action(cx.listener(Self::open_settings))
@@ -649,6 +708,19 @@ impl Render for Desktop {
             .child(main);
         window::frame(content, window)
     }
+}
+
+/// A screen over the app, as the settings are, at its top.
+fn over_app(screen: impl IntoElement) -> impl IntoElement {
+    div()
+        .absolute()
+        .top(TITLE_BAR_HEIGHT + px(48.))
+        .left_0()
+        .right_0()
+        .flex()
+        .justify_center()
+        .px_4()
+        .child(screen)
 }
 
 /// The keys an action is bound to, as a menu shows them.

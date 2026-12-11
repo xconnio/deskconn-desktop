@@ -1,5 +1,6 @@
 //! DeskConn Desktop: the DeskConn apps in one window, picked from a sidebar.
 
+mod account;
 mod desktop;
 mod state;
 

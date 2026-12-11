@@ -151,7 +151,7 @@ pub fn machines(dir: &Path) -> Result<Vec<Machine>> {
 
 /// A connection to the local daemon.
 pub struct Daemon {
-    session: Session,
+    pub(crate) session: Session,
 }
 
 impl Daemon {
@@ -212,7 +212,7 @@ impl Daemon {
 }
 
 /// An error's message when it has one, else its URI.
-fn describe(uri: &str, args: Option<&[Value]>) -> String {
+pub(crate) fn describe(uri: &str, args: Option<&[Value]>) -> String {
     match args.and_then(|args| args.first()) {
         Some(Value::Str(message)) => message.clone(),
         _ => uri.to_owned(),
