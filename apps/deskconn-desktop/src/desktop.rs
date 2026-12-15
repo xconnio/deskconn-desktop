@@ -6,6 +6,7 @@ use crate::state::State;
 use deskconn_review::ReviewApp;
 use deskconn_terminal::{Dismissed, OpenSettings, SettingsView, TerminalApp};
 use deskconn_ui::Quit;
+use deskconn_ui::confirm::{check_on_close, close_window};
 use deskconn_ui::theme;
 use deskconn_ui::widgets::{shortcut_label, tooltip};
 use deskconn_ui::window::{self, Corners, Side, TITLE_BAR_HEIGHT, WindowDrag, window_controls};
@@ -118,6 +119,15 @@ impl Desktop {
         // The desktop's buttons are drawn as it has them, even when they change.
         cx.observe_button_layout_changed(window, |_, _, cx| cx.notify())
             .detach();
+        let this = cx.weak_entity();
+        check_on_close(window, cx, move |cx| {
+            this.read_with(cx, |this, cx| {
+                let terminal = this.terminal.iter().flat_map(|app| app.read(cx).check_running(cx));
+                let review = this.review.iter().flat_map(|app| app.read(cx).check_running(cx));
+                terminal.chain(review).collect()
+            })
+            .unwrap_or_default()
+        });
         let state = State::load();
         let account = cx.new(|cx| AccountView::new(window, cx));
         // Its entry says who's signed in.
@@ -238,8 +248,8 @@ impl Desktop {
     }
 
     /// Closes the window, ending its apps' sessions, and so quits the app.
-    fn quit(&mut self, _: &Quit, window: &mut Window, _cx: &mut Context<Self>) {
-        window.remove_window();
+    fn quit(&mut self, _: &Quit, window: &mut Window, cx: &mut Context<Self>) {
+        close_window(window, cx);
     }
 
     /// Saves how the window is: the sidebar, and the app shown.

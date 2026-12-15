@@ -53,6 +53,19 @@ pub struct ControlMsg {
     /// In a create with no dir, a session whose shell's directory the new one starts in.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub prev_session: String,
+    /// In the reply to a list, the caller's sessions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sessions: Vec<SessionInfo>,
+}
+
+/// A running session, as a list has it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionInfo {
+    pub id: String,
+    /// Whether a program other than the shell has the terminal; unset if the machine can't
+    /// tell, as one with an older daemon can't.
+    #[serde(default)]
+    pub busy: Option<bool>,
 }
 
 fn is_zero(n: &u16) -> bool {
@@ -63,6 +76,7 @@ pub const OP_CREATE: &str = "create";
 pub const OP_ATTACH: &str = "attach";
 pub const OP_SIZE: &str = "size";
 pub const OP_PING: &str = "ping";
+pub const OP_LIST: &str = "list";
 pub const OP_TERMINATE: &str = "terminate";
 pub const OP_EXIT: &str = "exit";
 pub const OP_DISPLACED: &str = "displaced";
@@ -76,7 +90,7 @@ pub const ERR_ATTACHED: &str = "attached";
 
 /// One message read from the stream.
 pub enum Message {
-    Control(ControlMsg),
+    Control(Box<ControlMsg>),
     Data(Vec<u8>),
 }
 
@@ -135,9 +149,9 @@ impl Keys {
         let plaintext = xconn_crypto::decrypt(packet, self.receive.as_ref(), &[])?;
         match kind {
             KIND_DATA => Ok(Message::Data(plaintext)),
-            KIND_CONTROL => Ok(Message::Control(
+            KIND_CONTROL => Ok(Message::Control(Box::new(
                 serde_json::from_slice(&plaintext).context("invalid control message")?,
-            )),
+            ))),
             _ => bail!("unknown message kind {kind}"),
         }
     }
@@ -163,4 +177,20 @@ pub async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> Result<Vec<u8>> {
     let mut data = vec![0; length];
     r.read_exact(&mut data).await?;
     Ok(data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_may_not_say_whether_sessions_are_busy() {
+        let reply = r#"{"sessions":[
+            {"id":"a","command":"bash","created":"2026-12-15T10:00:00Z","attached":true,"busy":true},
+            {"id":"b","command":"bash","created":"2026-12-15T10:00:00Z","attached":true,"busy":false},
+            {"id":"c","command":"bash","created":"2026-12-15T10:00:00Z","attached":true}]}"#;
+        let reply: ControlMsg = serde_json::from_str(reply).unwrap();
+        let busy: Vec<_> = reply.sessions.iter().map(|session| session.busy).collect();
+        assert_eq!(busy, [Some(true), Some(false), None]);
+    }
 }

@@ -1,6 +1,7 @@
 //! What the DeskConn apps' windows share: their frame and title bar, their buttons, tooltips and
 //! theme, and their registration with a Linux desktop.
 
+pub mod confirm;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 pub mod desktop;
 pub mod scrollbar;

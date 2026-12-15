@@ -11,6 +11,7 @@ use gpui::{
     point, prelude::*, px,
 };
 
+use crate::confirm::close_window;
 use crate::theme;
 use crate::widgets::tooltip;
 
@@ -269,7 +270,7 @@ pub fn window_controls(
                     .on_click(|_, window, _| window.zoom_window()),
                 WindowButton::Close => control
                     .hover(|c| c.bg(theme::close_hover()).text_color(theme::foreground()))
-                    .on_click(|_, window, _| window.remove_window()),
+                    .on_click(|_, window, cx| close_window(window, cx)),
             }
         }))
 }

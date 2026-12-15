@@ -2,6 +2,7 @@
 //! buttons, and the settings over it.
 
 use deskconn_ui::Quit;
+use deskconn_ui::confirm::{check_on_close, close_window};
 use deskconn_ui::window::{self, Corners, Side, TITLE_BAR_HEIGHT, WindowDrag, window_controls};
 use deskconn_ui::zoom::{self, rems_from_px, to_pixels};
 use gpui::{Context, Entity, Focusable, Window, div, prelude::*, px};
@@ -28,6 +29,12 @@ impl Standalone {
         // The desktop's buttons are drawn as it has them, even when they change.
         cx.observe_button_layout_changed(window, |_, _, cx| cx.notify())
             .detach();
+        let terminal = app.downgrade();
+        check_on_close(window, cx, move |cx| {
+            terminal
+                .read_with(cx, |app, cx| app.check_running(cx))
+                .unwrap_or_default()
+        });
         Self {
             app,
             settings: None,
@@ -63,8 +70,8 @@ impl Standalone {
     }
 
     /// Closes the window, ending its sessions, and so quits the app.
-    fn quit(&mut self, _: &Quit, window: &mut Window, _cx: &mut Context<Self>) {
-        window.remove_window();
+    fn quit(&mut self, _: &Quit, window: &mut Window, cx: &mut Context<Self>) {
+        close_window(window, cx);
     }
 }
 

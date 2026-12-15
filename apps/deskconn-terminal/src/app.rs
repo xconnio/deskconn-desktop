@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
+use deskconn_ui::confirm::{RunningCheck, confirm_close};
 use deskconn_ui::widgets::{button, live_tooltip, shortcut_label, tooltip};
 use deskconn_ui::zoom::rems_from_px;
 use gpui::Rems;
@@ -197,6 +198,54 @@ impl TerminalApp {
         self.activate(to, window, cx);
     }
 
+    /// Checks on the tabs that may have something running, which closing them would end.
+    pub fn check_running(&self, cx: &App) -> Vec<RunningCheck> {
+        self.tabs
+            .iter()
+            .filter_map(|tab| tab.read(cx).check_running())
+            .collect()
+    }
+
+    /// Closes a tab as the user asks to, once they've confirmed it if something's running.
+    fn ask_to_close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.tabs.get(index) else {
+            return;
+        };
+        let Some(check) = view.read(cx).check_running() else {
+            return self.close(index, window, cx);
+        };
+        let view = view.downgrade();
+        self.close_popups(cx);
+        self.focus(window, cx);
+        // The tabs may change until it's closed.
+        let close = move |app: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            if let Some(index) = app.tabs.iter().position(|tab| tab.downgrade() == view) {
+                app.close(index, window, cx);
+            }
+        };
+        cx.spawn_in(window, async move |app, cx| {
+            let running = check.await;
+            app.update_in(cx, |app, window, cx| {
+                if !running {
+                    return close(app, window, cx);
+                }
+                let app = cx.weak_entity();
+                confirm_close(
+                    "Close the tab?",
+                    "A command may still be running in it. Closing the tab ends it.",
+                    "Close Tab",
+                    window,
+                    cx,
+                    move |window, cx| {
+                        app.update(cx, |app, cx| close(app, window, cx)).ok();
+                    },
+                );
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Closes a tab, ending its session.
     fn close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(view) = self.tabs.get(index).cloned() {
@@ -279,12 +328,12 @@ impl TerminalApp {
             self.close_tab_by_id(tab_id, window, cx);
             return;
         }
-        self.close(self.active, window, cx);
+        self.ask_to_close(self.active, window, cx);
     }
 
     fn close_tab_by_id(&mut self, tab_id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(index) = self.tabs.iter().position(|tab| tab.entity_id() == tab_id) {
-            self.close(index, window, cx);
+            self.ask_to_close(index, window, cx);
         }
     }
 
@@ -518,7 +567,7 @@ impl TerminalApp {
             }))
             .on_mouse_up(
                 MouseButton::Middle,
-                cx.listener(move |this, _, window, cx| this.close(index, window, cx)),
+                cx.listener(move |this, _, window, cx| this.ask_to_close(index, window, cx)),
             )
             .child(div().flex_1().min_w_0().truncate().child(label))
             .child(
@@ -535,7 +584,7 @@ impl TerminalApp {
                     .invisible()
                     .group_hover("tab", |button| button.visible())
                     .when(active, |button| button.visible())
-                    .on_click(cx.listener(move |this, _, window, cx| this.close(index, window, cx))),
+                    .on_click(cx.listener(move |this, _, window, cx| this.ask_to_close(index, window, cx))),
             )
     }
 

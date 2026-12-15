@@ -33,6 +33,7 @@ use crate::session::{self, Command, Event, StartIn};
 use crate::settings::Settings;
 use crate::settings_view::OpenSettings;
 use crate::theme::{self, Theme};
+use deskconn_ui::confirm::RunningCheck;
 use deskconn_ui::widgets::{shortcut_label, tooltip};
 use deskconn_ui::zoom::{self, rems_from_px, to_pixels};
 use gpui::Rems;
@@ -114,6 +115,8 @@ pub struct TerminalView {
     /// Whether the current attachment takes a direct path.
     pub connection: Option<bool>,
     restoring: bool,
+    /// Whether a command may have been entered in the session.
+    entered: bool,
     /// Where the shell starts.
     start: StartIn,
     focus: FocusHandle,
@@ -254,6 +257,7 @@ impl TerminalView {
             session_id: None,
             connection: None,
             restoring: false,
+            entered: false,
             start,
             focus,
             find: None,
@@ -291,6 +295,7 @@ impl TerminalView {
         let (commands, rx) = mpsc::unbounded_channel();
         let (tx, mut events) = mpsc::unbounded_channel();
         self.commands = commands;
+        self.entered = false;
         let dir = self.dir.clone();
         let realm = self.machine.realm.clone();
         let start = self.start.clone();
@@ -372,6 +377,16 @@ impl TerminalView {
                 }
             }
         });
+    }
+
+    /// Asks the machine whether closing the terminal would end something running in it; None once
+    /// the session's over. If it can't tell, something is taken to be once a command was entered.
+    pub fn check_running(&self) -> Option<RunningCheck> {
+        self.session.as_ref().filter(|session| !session.is_finished())?;
+        let (dir, realm, id) = (self.dir.clone(), self.machine.realm.clone(), self.session_id.clone());
+        let busy = crate::runtime().spawn(async move { session::busy(&dir, &realm, &id?).await });
+        let entered = self.entered;
+        Some(Box::pin(async move { busy.await.ok().flatten().unwrap_or(entered) }))
     }
 
     /// Ends the session, and the shell with it, returning its task to wait for.
@@ -497,6 +512,7 @@ impl TerminalView {
         if !bytes.is_empty() {
             self.restart_blink(window, cx);
             self.term.scroll_viewport(ScrollViewport::Bottom);
+            self.entered |= event.keystroke.key == "enter";
             self.send(bytes);
             cx.stop_propagation();
             cx.notify();
@@ -832,6 +848,7 @@ impl TerminalView {
         encoded.truncate(n);
         self.restart_blink(window, cx);
         self.term.scroll_viewport(ScrollViewport::Bottom);
+        self.entered = true;
         self.send(encoded);
         cx.notify();
     }

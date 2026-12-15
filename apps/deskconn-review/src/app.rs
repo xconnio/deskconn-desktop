@@ -344,6 +344,14 @@ impl ReviewApp {
         }
     }
 
+    /// Checks on the terminals that may have something running, which closing the app would end.
+    pub fn check_running(&self, cx: &App) -> Vec<deskconn_ui::confirm::RunningCheck> {
+        self.terminals
+            .values()
+            .filter_map(|(terminal, _)| terminal.read(cx).check_running())
+            .collect()
+    }
+
     /// Ends the terminals' sessions as the app goes, waiting a little for the machines to hear
     /// of it.
     fn end_terminals(&mut self, cx: &mut App) {
