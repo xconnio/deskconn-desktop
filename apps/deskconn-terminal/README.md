@@ -38,6 +38,9 @@ It's built from the root of the repository: see its [README](../../README.md).
 On Linux, selected text can be pasted with a middle click. Ctrl+click (Cmd+click on macOS) opens
 a link, and a right click opens the terminal menu.
 
+Closing a tab or the window asks first if a command is still running there. A machine whose daemon
+can't say is taken to have one once anything has been entered.
+
 Find searches the current tab's screen and scrollback. Type a query and press Enter to search.
 Press Enter again to move toward older matches, Shift+Enter to move toward newer matches, and Esc
 to close the search.

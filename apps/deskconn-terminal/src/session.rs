@@ -20,6 +20,8 @@ use crate::protocol::{self, ControlMsg, Keys, Message};
 const PING_INTERVAL: Duration = Duration::from_secs(10);
 /// How long setting up an attachment may take.
 const SETUP_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long closing a terminal waits for the machine to say whether something runs in it.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long a lost connection is tried again.
 const RECONNECT_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const RETRY_MAX: Duration = Duration::from_secs(5);
@@ -413,6 +415,23 @@ async fn terminate(dir: &std::path::Path, realm: &str, id: &str) {
     }
 }
 
+/// Whether a program other than the shell has session id's terminal, on realm's machine; None if
+/// the machine can't tell, or doesn't in time.
+pub async fn busy(dir: &std::path::Path, realm: &str, id: &str) -> Option<bool> {
+    let req = ControlMsg {
+        op: protocol::OP_LIST.into(),
+        ..Default::default()
+    };
+    match timeout(BUSY_TIMEOUT, request(dir, realm, &req)).await {
+        Ok(Ok(listed)) => listed.reply.sessions.iter().find(|session| session.id == id)?.busy,
+        Ok(Err(err)) => {
+            log(&format!("could not check what runs in session {id}: {err:#}"));
+            None
+        }
+        Err(_) => None,
+    }
+}
+
 /// Opens a stream to the terminal sessions of realm's machine, through the daemon of dir,
 /// and makes req on it. A refusal is a [`Refused`] error.
 async fn request(dir: &std::path::Path, realm: &str, req: &ControlMsg) -> Result<Attachment> {
@@ -422,7 +441,7 @@ async fn request(dir: &std::path::Path, realm: &str, req: &ControlMsg) -> Result
     let keys = protocol::exchange_keys(&mut stream).await?;
     protocol::write_frame(&mut stream, &keys.seal_control(req)?).await?;
     let reply = match keys.open(&protocol::read_frame(&mut stream).await?)? {
-        Message::Control(reply) => reply,
+        Message::Control(reply) => *reply,
         Message::Data(_) => bail!("unexpected reply from the machine"),
     };
     if !reply.error.is_empty() || !reply.code.is_empty() {
@@ -494,6 +513,37 @@ fn log(message: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Asks what runs in a new session on this machine. Needs a running daemon that tells.
+    #[tokio::test]
+    #[ignore = "needs a running deskconn daemon"]
+    async fn tells_whether_a_session_is_busy() {
+        let dir = crate::daemon::config_dir().unwrap();
+        let realm = crate::daemon::machines(&dir).unwrap().remove(0).realm;
+        let (commands, rx) = mpsc::unbounded_channel();
+        let (tx, mut events) = mpsc::unbounded_channel();
+        let session = tokio::spawn(run(dir.clone(), realm.clone(), StartIn::default(), 80, 24, rx, tx));
+        let Some(Event::Started(id)) = events.recv().await else {
+            panic!("the session didn't start");
+        };
+        let becomes = async |want| {
+            for _ in 0..50 {
+                if busy(&dir, &realm, &id).await == Some(want) {
+                    return true;
+                }
+                sleep(Duration::from_millis(100)).await;
+            }
+            false
+        };
+        let idle = becomes(false).await;
+        commands.send(Command::Input(b"sleep 1000\r".to_vec())).unwrap();
+        let running = becomes(true).await;
+        commands.send(Command::Input(b"\x03".to_vec())).unwrap();
+        let idle_again = becomes(false).await;
+        commands.send(Command::Terminate).unwrap();
+        session.await.unwrap();
+        assert_eq!((idle, running, idle_again), (true, true, true));
+    }
 
     /// Runs a command in a new session on this machine. Needs a running daemon.
     #[tokio::test]
