@@ -949,11 +949,19 @@ impl TerminalView {
         }
     }
 
-    /// Gives the press to the program that takes the mouse; or, for the terminal, opens the link
-    /// clicked with the key for it held, starts selecting, pastes what's selected on Linux, or
-    /// opens the menu.
+    /// Opens the link clicked with the key for it held, even when a program takes the mouse; or
+    /// gives the press to that program; or, for the terminal, starts selecting, pastes what's
+    /// selected on Linux, or opens the menu.
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
+        if event.button == MouseButton::Left
+            && event.modifiers.secondary(cx)
+            && let Some(at) = self.grid_position(event.position)
+            && let Some(link) = selection::link_at(&self.term, at.cell)
+        {
+            cx.open_url(&link.url);
+            return;
+        }
         if self.reports_mouse(event.modifiers) {
             if let Some(button) = mouse::button(event.button) {
                 self.reported = Some(event.button);
@@ -971,12 +979,6 @@ impl TerminalView {
         let Some(at) = self.grid_position(event.position) else {
             return;
         };
-        if event.modifiers.secondary(cx)
-            && let Some(link) = selection::link_at(&self.term, at.cell)
-        {
-            cx.open_url(&link.url);
-            return;
-        }
         self.selecting = true;
         self.mouse = event.position;
         let _ = self.selector.press(&self.term, at);
