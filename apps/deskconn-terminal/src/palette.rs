@@ -66,7 +66,7 @@ impl MachinePalette {
             "up" if count > 0 => self.selected = (self.selected + count - 1) % count,
             "down" if count > 0 => self.selected = (self.selected + 1) % count,
             "backspace" => {
-                if keystroke.modifiers.alt {
+                if keystroke.modifiers.control || keystroke.modifiers.alt {
                     let prefix = self.query.trim_end().trim_end_matches(|c: char| !c.is_whitespace());
                     self.query.truncate(prefix.len());
                 } else {
