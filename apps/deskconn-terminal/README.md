@@ -46,7 +46,7 @@ Press Enter again to move toward older matches, Shift+Enter to move toward newer
 to close the search.
 
 Programs that use the mouse, such as Claude Code, Codex, vim, and htop, receive its clicks, drags,
-and wheel. Hold Shift to select text or open the menu instead.
+and wheel. Hold Shift to select text or open the menu instead. Ctrl+click still opens a link.
 
 Clear removes the scrollback and moves the prompt to the top. Reset restores the terminal to its
 initial state, which helps when a program has left it garbled.
