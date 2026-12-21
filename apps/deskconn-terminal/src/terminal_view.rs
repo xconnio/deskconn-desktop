@@ -954,7 +954,9 @@ impl TerminalView {
     /// opens the menu.
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
-        if self.reports_mouse(event.modifiers) {
+        // The program doesn't get the click that opens a link.
+        let opens_link = event.button == MouseButton::Left && self.link.is_some();
+        if !opens_link && self.reports_mouse(event.modifiers) {
             if let Some(button) = mouse::button(event.button) {
                 self.reported = Some(event.button);
                 self.report(Action::Press, Some(button), event.position, event.modifiers);
