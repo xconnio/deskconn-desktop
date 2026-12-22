@@ -2,7 +2,10 @@
 
 use std::rc::Rc;
 
-use gpui::{App, Context, MouseButton, Pixels, Rems, SharedString, TextRun, Window, div, font, prelude::*, px, svg};
+use gpui::{
+    App, Context, MouseButton, MouseDownEvent, Pixels, Rems, SharedString, TextRun, Window, div, font, prelude::*, px,
+    svg,
+};
 
 use crate::theme;
 use crate::zoom::{rems_from_px, to_pixels};
@@ -144,6 +147,12 @@ pub fn button(id: impl Into<gpui::ElementId>, icon: &'static str) -> gpui::State
                 .text_color(theme::muted())
                 .group_hover("button", |icon| icon.text_color(theme::foreground())),
         )
+}
+
+/// Whether a press is for a menu: on macOS, a Control-click is a right click.
+pub fn is_secondary(event: &MouseDownEvent) -> bool {
+    event.button == MouseButton::Right
+        || cfg!(target_os = "macos") && event.button == MouseButton::Left && event.modifiers.control
 }
 
 /// How a menu shows a keystroke: "Ctrl+Shift+C", or "⇧⌘C" on macOS.

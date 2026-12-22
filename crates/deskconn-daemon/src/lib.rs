@@ -6,12 +6,13 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 use xconn::Value;
 use xconn::client::connect_anonymous;
-use xconn::rawsocket::BoxStream;
+pub use xconn::rawsocket::BoxStream;
 use xconn::session::Session;
 
 pub mod account;
@@ -23,6 +24,8 @@ const PROXY_FILE_OP: &str = "local.deskconn.proxy.file.op";
 /// Reads a file of a machine, in chunks.
 const PROXY_FILE_CAT: &str = "local.deskconn.proxy.file.cat";
 const TERMINAL_STREAM: &str = "com.deskconn.terminal.stream";
+/// How long a call whose stream ended has to say why.
+const CALL_ERROR_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// The runtime the apps' connections run on.
 pub fn runtime() -> &'static tokio::runtime::Runtime {
@@ -209,25 +212,32 @@ impl Daemon {
 
     /// Opens a stream to the persistent terminal sessions of the machine of realm.
     pub async fn open_terminal(&self, realm: &str) -> Result<BoxStream> {
+        self.open_stream(realm, TERMINAL_STREAM)
+            .await
+            .map_err(|e| anyhow!("open terminal: {e}"))
+    }
+
+    /// Opens a stream to procedure, one that gives its caller a stream, on the machine of realm.
+    pub async fn open_stream(&self, realm: &str, procedure: &str) -> Result<BoxStream> {
         let result = self
             .session
             .call(PROXY_STREAM)
             .arg(realm)
-            .arg(TERMINAL_STREAM)
+            .arg(procedure)
             .await
-            .map_err(|e| anyhow!("open terminal: {}", e.message))?;
+            .map_err(|e| anyhow!("{}", e.message))?;
         if let Some(error) = result.error {
-            bail!("open terminal: {}", describe(&error.uri, error.args.as_deref()));
+            bail!("{}", describe(&error.uri, error.args.as_deref()));
         }
         let reference = result
             .args
             .as_ref()
             .and_then(|args| args.get(1))
-            .context("open terminal: the daemon returned no stream")?;
+            .context("the daemon returned no stream")?;
         self.session
             .open_stream_argument(reference)
             .await
-            .map_err(|e| anyhow!("open terminal stream: {}", e.message))
+            .map_err(|e| anyhow!("open a stream: {}", e.message))
     }
 }
 
@@ -254,6 +264,22 @@ impl Daemon {
 
     /// Reads the file at path on the machine of realm, whole.
     pub async fn read_file(&self, realm: &str, path: &str) -> Result<Vec<u8>> {
+        let mut data = Vec::new();
+        self.read_file_chunks(realm, path, |chunk| {
+            data.extend(chunk);
+            Ok(())
+        })
+        .await?;
+        Ok(data)
+    }
+
+    /// Reads the file at path on the machine of realm, giving read each chunk of it as it comes.
+    pub async fn read_file_chunks(
+        &self,
+        realm: &str,
+        path: &str,
+        mut read: impl FnMut(Vec<u8>) -> Result<()>,
+    ) -> Result<()> {
         let call = self
             .session
             .call(PROXY_FILE_CAT)
@@ -262,7 +288,6 @@ impl Daemon {
             .stream()
             .await
             .map_err(|e| anyhow!("{}", e.message))?;
-        let mut data = Vec::new();
         while let Some(result) = call.receive().await.map_err(|e| anyhow!("{}", e.message))? {
             if let Some(error) = result.error {
                 bail!("{}", describe(&error.uri, error.args.as_deref()));
@@ -271,10 +296,56 @@ impl Daemon {
             if result.details.get("progress") == Some(&Value::Bool(true))
                 && let Some([chunk, ..]) = result.args.as_deref()
             {
-                data.extend(bytes(chunk).context("the daemon returned a chunk that isn't bytes")?);
+                read(bytes(chunk).context("the daemon returned a chunk that isn't bytes")?)?;
             }
         }
-        Ok(data)
+        Ok(())
+    }
+
+    /// Runs work on a stream to procedure, one that takes its stream from the caller, on the
+    /// machine of realm. The call lasts as long as the stream.
+    pub async fn with_stream<T, F: Future<Output = Result<T>>>(
+        &self,
+        realm: &str,
+        procedure: &str,
+        work: impl FnOnce(BoxStream) -> F,
+    ) -> Result<T> {
+        let (reference, stream) = self
+            .session
+            .offer_stream()
+            .await
+            .map_err(|e| anyhow!("open a stream: {}", e.message))?;
+        let call = async {
+            let result = self
+                .session
+                .call(PROXY_STREAM)
+                .arg(realm)
+                .arg(procedure)
+                .arg(Value::Null)
+                .arg(reference)
+                .await
+                .map_err(|e| anyhow!("{}", e.message))?;
+            match result.error {
+                Some(error) => bail!("{}", describe(&error.uri, error.args.as_deref())),
+                None => Ok(()),
+            }
+        };
+        let work = work(stream);
+        tokio::pin!(call, work);
+        tokio::select! {
+            called = &mut call => {
+                called?;
+                work.await
+            }
+            worked = &mut work => match worked {
+                // The stream ends as the call fails: the call says why.
+                Err(err) => match tokio::time::timeout(CALL_ERROR_TIMEOUT, call).await {
+                    Ok(Err(why)) => Err(why),
+                    _ => Err(err),
+                },
+                worked => worked,
+            },
+        }
     }
 }
 

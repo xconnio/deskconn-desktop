@@ -78,8 +78,8 @@ pub fn close_window(window: &mut Window, cx: &mut App) {
 fn ask_to_close_window(running: usize, window: &mut Window, cx: &mut App) {
     let detail = match running {
         0 => return window.remove_window(),
-        1 => "A command may still be running in a terminal. Closing the window ends it.".to_owned(),
-        n => format!("Commands may still be running in {n} terminals. Closing the window ends them."),
+        1 => "A command or a file transfer may still be running. Closing the window ends it.".to_owned(),
+        n => format!("{n} commands or file transfers may still be running. Closing the window ends them."),
     };
     confirm_close("Close the window?", &detail, "Close Window", window, cx, |window, _| {
         window.remove_window()

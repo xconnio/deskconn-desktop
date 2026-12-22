@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use deskconn_daemon::{self as daemon, Machine};
 use deskconn_terminal::{Closed, TerminalView};
+use deskconn_ui::field::Field;
 use deskconn_ui::scrollbar::{ScrollbarDrag, horizontal_scrollbar, scrollbar};
 use deskconn_ui::theme;
 use deskconn_ui::widgets::{button, tooltip};
@@ -26,7 +27,6 @@ use gpui::{
 };
 
 use crate::diff::Kind;
-use crate::field::Field;
 use crate::noise::Noise;
 use crate::picker::{FolderPicker, PickerEvent};
 use crate::selection::{Pos, Selection};
@@ -1366,48 +1366,15 @@ impl ReviewApp {
     }
 
     fn path_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let keystroke = &event.keystroke;
-        let m = keystroke.modifiers;
-        let mac = cfg!(target_os = "macos");
-        // A word at a time: Alt on macOS, Ctrl elsewhere.
-        let word = if mac { m.alt } else { m.control };
-        // The shortcuts' modifier: Cmd on macOS, Ctrl elsewhere.
-        let command = if mac { m.platform } else { m.control };
-        let key = keystroke.key.as_str();
-        match key {
+        match event.keystroke.key.as_str() {
             "escape" => return self.finish_editing(false, window, cx),
             "enter" => return self.finish_editing(true, window, cx),
             _ => {}
         }
         let Some(field) = self.editing.as_mut() else { return };
-        match key {
-            "left" if mac && m.platform => field.home(m.shift),
-            "right" if mac && m.platform => field.end(m.shift),
-            "left" => field.left(word, m.shift),
-            "right" => field.right(word, m.shift),
-            "home" | "up" => field.home(m.shift),
-            "end" | "down" => field.end(m.shift),
-            "backspace" => field.delete_back(word || mac && m.platform && field.selection().is_none()),
-            "delete" => field.delete_forward(word),
-            "a" if command => field.select_all(),
-            "c" | "x" if command => {
-                if let Some(selected) = field.selected_text() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(selected.to_owned()));
-                    if key == "x" {
-                        field.delete_back(false);
-                    }
-                }
-            }
-            "v" if command => paste(field, cx),
-            "insert" if m.shift => paste(field, cx),
-            _ => {
-                let typed = keystroke.key_char.as_deref().filter(|_| !m.control && !m.platform);
-                match typed.filter(|typed| !typed.chars().any(char::is_control)) {
-                    Some(typed) => field.insert(typed),
-                    // Not for the path: let the window's shortcuts have it.
-                    None => return,
-                }
-            }
+        // Not for the path: let the window's shortcuts have it.
+        if !field.key_down(event, cx) {
+            return;
         }
         cx.stop_propagation();
         cx.notify();
@@ -2402,13 +2369,6 @@ impl ReviewApp {
                     )),
             )
             .into_any_element()
-    }
-}
-
-/// Pastes the clipboard's first line at the cursor.
-fn paste(field: &mut Field, cx: &mut Context<ReviewApp>) {
-    if let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text()) {
-        field.insert(pasted.lines().next().unwrap_or_default().trim());
     }
 }
 

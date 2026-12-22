@@ -1432,12 +1432,30 @@ name = "deskconn-desktop"
 version = "0.4.5"
 dependencies = [
  "anyhow",
+ "deskconn-files",
  "deskconn-review",
  "deskconn-terminal",
  "deskconn-ui",
  "dirs",
  "gpui",
  "gpui_platform",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "deskconn-files"
+version = "0.4.5"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "deskconn-daemon",
+ "deskconn-terminal",
+ "deskconn-ui",
+ "dirs",
+ "futures",
+ "gpui",
  "serde",
  "serde_json",
  "tokio",

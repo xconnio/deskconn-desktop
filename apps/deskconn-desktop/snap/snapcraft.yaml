@@ -39,6 +39,8 @@ apps:
     plugs:
       - dot-deskconn
       - network
+      # To stream videos and audio to a player on this computer.
+      - network-bind
 
 parts:
   # The app, built before snapcraft runs, with `make`: snapcraft packs it, and the libraries
