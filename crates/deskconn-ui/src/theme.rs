@@ -38,6 +38,8 @@ struct Colors {
     border: u32,
     muted: u32,
     error: u32,
+    /// What's picked out.
+    accent: u32,
     /// What's selected in the terminal is drawn over with this.
     selection: Hsla,
     close_hover: u32,
@@ -56,6 +58,7 @@ const DEFAULT: Colors = Colors {
     border: 0x2c2c30,
     muted: 0x94a3b8,
     error: 0xf87171,
+    accent: 0x60a5fa,
     selection: Hsla {
         h: 0.58,
         s: 0.6,
@@ -79,6 +82,7 @@ const UBUNTU: Colors = Colors {
     border: 0x4a1f3d,
     muted: 0xb8a2b2,
     error: 0xf93632,
+    accent: 0xe95420,
     // White, as Ptyxis draws it.
     selection: Hsla {
         h: 0.,
@@ -142,6 +146,10 @@ pub fn muted() -> Hsla {
 
 pub fn error() -> Hsla {
     rgb(colors().error).into()
+}
+
+pub fn accent() -> Hsla {
+    rgb(colors().accent).into()
 }
 
 /// What's selected in the terminal is drawn over with this.

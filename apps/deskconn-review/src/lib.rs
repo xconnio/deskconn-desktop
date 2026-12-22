@@ -7,7 +7,6 @@
 
 mod app;
 mod diff;
-mod field;
 mod noise;
 mod picker;
 mod selection;

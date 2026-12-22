@@ -3,12 +3,13 @@
 
 use crate::account::{AccountEvent, AccountView};
 use crate::state::State;
+use deskconn_files::FilesApp;
 use deskconn_review::ReviewApp;
 use deskconn_terminal::{Dismissed, OpenSettings, SettingsView, TerminalApp};
 use deskconn_ui::Quit;
 use deskconn_ui::confirm::{check_on_close, close_window};
 use deskconn_ui::theme;
-use deskconn_ui::widgets::{shortcut_label, tooltip};
+use deskconn_ui::widgets::{is_secondary, shortcut_label, tooltip};
 use deskconn_ui::window::{self, Corners, Side, TITLE_BAR_HEIGHT, WindowDrag, window_controls};
 use deskconn_ui::zoom::{self, rems_from_px, to_pixels};
 use std::time::{Duration, Instant};
@@ -52,16 +53,18 @@ const TRAFFIC_LIGHTS_WIDTH: gpui::Pixels = px(80.);
 enum AppKind {
     Terminal,
     Review,
+    Files,
 }
 
 impl AppKind {
-    const ALL: [Self; 2] = [Self::Terminal, Self::Review];
+    const ALL: [Self; 3] = [Self::Terminal, Self::Review, Self::Files];
 
     /// How it's saved, to be shown again on the next run.
     fn id(self) -> &'static str {
         match self {
             Self::Terminal => "terminal",
             Self::Review => "review",
+            Self::Files => "files",
         }
     }
 
@@ -73,6 +76,7 @@ impl AppKind {
         match self {
             Self::Terminal => TerminalApp::NAME,
             Self::Review => ReviewApp::NAME,
+            Self::Files => FilesApp::NAME,
         }
     }
 
@@ -80,6 +84,7 @@ impl AppKind {
         match self {
             Self::Terminal => "icons/terminal.svg",
             Self::Review => "icons/review.svg",
+            Self::Files => "icons/folder.svg",
         }
     }
 }
@@ -91,6 +96,7 @@ pub struct Desktop {
     /// what's open in it stays.
     terminal: Option<Entity<TerminalApp>>,
     review: Option<Entity<ReviewApp>>,
+    files: Option<Entity<FilesApp>>,
     /// The settings screen, while it's open.
     settings: Option<Entity<SettingsView>>,
     /// Whether the settings screen was open as the Settings entry was pressed: the press closes
@@ -124,7 +130,8 @@ impl Desktop {
             this.read_with(cx, |this, cx| {
                 let terminal = this.terminal.iter().flat_map(|app| app.read(cx).check_running(cx));
                 let review = this.review.iter().flat_map(|app| app.read(cx).check_running(cx));
-                terminal.chain(review).collect()
+                let files = this.files.iter().flat_map(|app| app.read(cx).check_running());
+                terminal.chain(review).chain(files).collect()
             })
             .unwrap_or_default()
         });
@@ -147,6 +154,9 @@ impl Desktop {
                     if let Some(app) = &this.terminal {
                         app.update(cx, |app, cx| app.reload_machines(cx));
                     }
+                    if let Some(app) = &this.files {
+                        app.update(cx, |app, cx| app.reload_machines(cx));
+                    }
                 }
             },
         )
@@ -155,6 +165,7 @@ impl Desktop {
             selected: AppKind::Terminal,
             terminal: None,
             review: None,
+            files: None,
             settings: None,
             settings_open_at_press: false,
             account,
@@ -199,8 +210,30 @@ impl Desktop {
                 });
                 app.update(cx, |app, cx| app.focus(window, cx));
             }
+            AppKind::Files => {
+                let app = self.files.get_or_insert_with(|| {
+                    let app = cx.new(|cx| FilesApp::new(window, cx));
+                    // Its tabs are drawn here, in the title bar.
+                    cx.observe(&app, |_, _, cx| cx.notify()).detach();
+                    app
+                });
+                app.update(cx, |app, cx| app.focus(window, cx));
+            }
         }
         cx.notify();
+    }
+
+    /// Closes the apps' menus, as something else takes the keys.
+    fn close_popups(&self, cx: &mut Context<Self>) {
+        if let Some(app) = &self.terminal {
+            app.update(cx, |app, cx| app.close_popups(cx));
+        }
+        if let Some(app) = &self.review {
+            app.update(cx, |app, cx| app.close_popups(cx));
+        }
+        if let Some(app) = &self.files {
+            app.update(cx, |app, cx| app.close_popups(cx));
+        }
     }
 
     /// Opens the settings screen, or brings it back to the keys if it's open.
@@ -221,13 +254,8 @@ impl Desktop {
                 settings
             }
         };
-        if let Some(app) = &self.terminal {
-            app.update(cx, |app, cx| app.close_popups(cx));
-        }
         self.account_open = false;
-        if let Some(app) = &self.review {
-            app.update(cx, |app, cx| app.close_popups(cx));
-        }
+        self.close_popups(cx);
         settings.read(cx).focus_handle(cx).focus(window, cx);
         cx.notify();
     }
@@ -235,12 +263,7 @@ impl Desktop {
     /// Opens the account screen, asking the daemon again who's signed in.
     fn open_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings = None;
-        if let Some(app) = &self.terminal {
-            app.update(cx, |app, cx| app.close_popups(cx));
-        }
-        if let Some(app) = &self.review {
-            app.update(cx, |app, cx| app.close_popups(cx));
-        }
+        self.close_popups(cx);
         self.account_open = true;
         self.account.update(cx, |account, cx| account.refresh(cx));
         self.account.read(cx).focus_handle(cx).focus(window, cx);
@@ -282,12 +305,7 @@ impl Desktop {
     fn open_sidebar_menu(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         self.settings = None;
         self.account_open = false;
-        if let Some(app) = &self.terminal {
-            app.update(cx, |app, cx| app.close_popups(cx));
-        }
-        if let Some(app) = &self.review {
-            app.update(cx, |app, cx| app.close_popups(cx));
-        }
+        self.close_popups(cx);
         self.sidebar_menu = Some(position);
         self.menu_focus.focus(window, cx);
         cx.notify();
@@ -579,12 +597,7 @@ impl Desktop {
                     .flex_1()
                     .min_h_0()
                     .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                        // On macOS, a Control-click is a right click.
-                        let secondary = event.button == MouseButton::Right
-                            || cfg!(target_os = "macos")
-                                && event.button == MouseButton::Left
-                                && event.modifiers.control;
-                        if !secondary {
+                        if !is_secondary(event) {
                             return;
                         }
                         match this.sidebar_menu {
@@ -641,6 +654,10 @@ impl Desktop {
                 let app = self.review.as_ref()?;
                 Some(app.update(cx, |app, cx| app.title_row(window, cx)))
             }
+            AppKind::Files => {
+                let app = self.files.as_ref()?;
+                Some(app.update(cx, |app, cx| app.title_row(window, cx)))
+            }
         }
     }
 
@@ -649,6 +666,7 @@ impl Desktop {
         match self.selected {
             AppKind::Terminal => self.terminal.clone().map(IntoElement::into_any_element),
             AppKind::Review => self.review.clone().map(IntoElement::into_any_element),
+            AppKind::Files => self.files.clone().map(IntoElement::into_any_element),
         }
     }
 }

@@ -128,9 +128,19 @@ pub async fn exchange_keys<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S) ->
 }
 
 impl Keys {
+    /// Encrypts data alone, without a kind, as the file streams have it.
+    pub fn encrypt(&self, plaintext: &[u8]) -> Result<Vec<u8>> {
+        Ok(xconn_crypto::encrypt(plaintext, self.send.as_ref(), &[])?)
+    }
+
+    /// Decrypts what the other side encrypted as [`Keys::encrypt`] does.
+    pub fn decrypt(&self, packet: &[u8]) -> Result<Vec<u8>> {
+        Ok(xconn_crypto::decrypt(packet, self.receive.as_ref(), &[])?)
+    }
+
     /// Encrypts a message into a frame, ready for [`write_frame`].
     pub fn seal(&self, kind: u8, plaintext: &[u8]) -> Result<Vec<u8>> {
-        let packet = xconn_crypto::encrypt(plaintext, self.send.as_ref(), &[])?;
+        let packet = self.encrypt(plaintext)?;
         let mut envelope = Vec::with_capacity(1 + packet.len());
         envelope.push(kind);
         envelope.extend_from_slice(&packet);
@@ -146,7 +156,7 @@ impl Keys {
         let Some((&kind, packet)) = envelope.split_first() else {
             bail!("empty message");
         };
-        let plaintext = xconn_crypto::decrypt(packet, self.receive.as_ref(), &[])?;
+        let plaintext = self.decrypt(packet)?;
         match kind {
             KIND_DATA => Ok(Message::Data(plaintext)),
             KIND_CONTROL => Ok(Message::Control(Box::new(

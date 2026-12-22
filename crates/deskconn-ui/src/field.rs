@@ -1,6 +1,8 @@
 //! A line of text being edited, as a text field has it: a cursor, and a selection from an anchor
 //! to the cursor, moved and edited as a desktop's text fields are.
 
+use gpui::{App, ClipboardItem, KeyDownEvent};
+
 /// Where the cursor and the anchor are, as byte offsets at character boundaries.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Field {
@@ -138,6 +140,53 @@ impl Field {
 
     pub fn end(&mut self, select: bool) {
         self.move_to(self.text.len(), select);
+    }
+
+    /// Edits as a key pressed does, and says whether it's one of a text field's.
+    pub fn key_down(&mut self, event: &KeyDownEvent, cx: &mut App) -> bool {
+        let keystroke = &event.keystroke;
+        let m = keystroke.modifiers;
+        let mac = cfg!(target_os = "macos");
+        // A word at a time: Alt on macOS, Ctrl elsewhere.
+        let word = if mac { m.alt } else { m.control };
+        // The shortcuts' modifier: Cmd on macOS, Ctrl elsewhere.
+        let command = if mac { m.platform } else { m.control };
+        match keystroke.key.as_str() {
+            "left" if mac && m.platform => self.home(m.shift),
+            "right" if mac && m.platform => self.end(m.shift),
+            "left" => self.left(word, m.shift),
+            "right" => self.right(word, m.shift),
+            "home" | "up" => self.home(m.shift),
+            "end" | "down" => self.end(m.shift),
+            "backspace" => self.delete_back(word || mac && m.platform && self.selection().is_none()),
+            "delete" => self.delete_forward(word),
+            "a" if command => self.select_all(),
+            key @ ("c" | "x") if command => {
+                if let Some(selected) = self.selected_text() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(selected.to_owned()));
+                    if key == "x" {
+                        self.delete_back(false);
+                    }
+                }
+            }
+            "v" if command => self.paste(cx),
+            "insert" if m.shift => self.paste(cx),
+            _ => {
+                let typed = keystroke.key_char.as_deref().filter(|_| !m.control && !m.platform);
+                match typed.filter(|typed| !typed.chars().any(char::is_control)) {
+                    Some(typed) => self.insert(typed),
+                    None => return false,
+                }
+            }
+        }
+        true
+    }
+
+    /// Pastes the clipboard's first line at the cursor.
+    fn paste(&mut self, cx: &mut App) {
+        if let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            self.insert(pasted.lines().next().unwrap_or_default().trim());
+        }
     }
 
     fn char_before(&self, offset: usize) -> usize {
