@@ -16,6 +16,7 @@ pub use xconn::rawsocket::BoxStream;
 use xconn::session::Session;
 
 pub mod account;
+pub mod manage;
 
 const LOCAL_REALM: &str = "local.deskconn";
 const PROXY_STREAM: &str = "local.deskconn.proxy.stream";
@@ -47,6 +48,10 @@ pub struct Machine {
     pub realm: String,
     #[serde(default)]
     pub alias: String,
+    /// The signed-in user's role on it: owner, admin or member. Empty if the daemon that listed
+    /// it didn't say.
+    #[serde(default)]
+    pub role: String,
     /// Whether this realm belongs to the machine running the local daemon.
     #[serde(skip)]
     pub local: bool,
@@ -153,6 +158,7 @@ pub fn machines(dir: &Path) -> Result<Vec<Machine>> {
                 authid: own.authid.clone(),
                 realm: own.realm.clone(),
                 alias: String::new(),
+                role: String::new(),
                 local: false,
             },
         },
@@ -161,6 +167,7 @@ pub fn machines(dir: &Path) -> Result<Vec<Machine>> {
             name: this_machine_label(),
             realm: THIS_MACHINE_REALM.to_owned(),
             alias: String::new(),
+            role: String::new(),
             local: false,
         },
     };

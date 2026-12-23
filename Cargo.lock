@@ -1432,6 +1432,7 @@ name = "deskconn-desktop"
 version = "0.4.5"
 dependencies = [
  "anyhow",
+ "deskconn-daemon",
  "deskconn-files",
  "deskconn-review",
  "deskconn-terminal",

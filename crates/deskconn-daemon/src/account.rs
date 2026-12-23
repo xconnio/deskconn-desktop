@@ -17,7 +17,7 @@ const LOGOUT: &str = "local.deskconn.logout";
 const VERSION: &str = "local.deskconn.version";
 
 /// The error a daemon without a procedure answers with: one too old for what's asked of it.
-const NO_SUCH_PROCEDURE: &str = "wamp.error.no_such_procedure";
+pub(crate) const NO_SUCH_PROCEDURE: &str = "wamp.error.no_such_procedure";
 
 /// What a daemon too old to sign in says it is.
 const TOO_OLD: &str = "the deskconn daemon is too old to sign in from here: update deskconn, or use `desk auth login`";
@@ -164,7 +164,7 @@ impl Login {
 }
 
 /// value, a dict, as T.
-fn decode<T: for<'de> Deserialize<'de>>(value: Option<&Value>, action: &str) -> Result<T> {
+pub(crate) fn decode<T: for<'de> Deserialize<'de>>(value: Option<&Value>, action: &str) -> Result<T> {
     let value = value.with_context(|| format!("{action}: the daemon returned nothing"))?;
     serde_json::from_value(to_json(value)).with_context(|| format!("{action}: unexpected answer from the daemon"))
 }
