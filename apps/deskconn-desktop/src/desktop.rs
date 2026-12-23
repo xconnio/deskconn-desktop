@@ -2,6 +2,7 @@
 //! bar.
 
 use crate::account::{AccountEvent, AccountView};
+use crate::management::{ManagementApp, ManagementEvent};
 use crate::state::State;
 use deskconn_files::FilesApp;
 use deskconn_review::ReviewApp;
@@ -54,10 +55,11 @@ enum AppKind {
     Terminal,
     Review,
     Files,
+    Management,
 }
 
 impl AppKind {
-    const ALL: [Self; 3] = [Self::Terminal, Self::Review, Self::Files];
+    const ALL: [Self; 4] = [Self::Terminal, Self::Review, Self::Files, Self::Management];
 
     /// How it's saved, to be shown again on the next run.
     fn id(self) -> &'static str {
@@ -65,6 +67,7 @@ impl AppKind {
             Self::Terminal => "terminal",
             Self::Review => "review",
             Self::Files => "files",
+            Self::Management => "management",
         }
     }
 
@@ -77,6 +80,7 @@ impl AppKind {
             Self::Terminal => TerminalApp::NAME,
             Self::Review => ReviewApp::NAME,
             Self::Files => FilesApp::NAME,
+            Self::Management => ManagementApp::NAME,
         }
     }
 
@@ -85,6 +89,7 @@ impl AppKind {
             Self::Terminal => "icons/terminal.svg",
             Self::Review => "icons/review.svg",
             Self::Files => "icons/folder.svg",
+            Self::Management => "icons/machines.svg",
         }
     }
 }
@@ -97,6 +102,7 @@ pub struct Desktop {
     terminal: Option<Entity<TerminalApp>>,
     review: Option<Entity<ReviewApp>>,
     files: Option<Entity<FilesApp>>,
+    management: Option<Entity<ManagementApp>>,
     /// The settings screen, while it's open.
     settings: Option<Entity<SettingsView>>,
     /// Whether the settings screen was open as the Settings entry was pressed: the press closes
@@ -151,11 +157,9 @@ impl Desktop {
                     cx.notify();
                 }
                 AccountEvent::Changed => {
-                    if let Some(app) = &this.terminal {
-                        app.update(cx, |app, cx| app.reload_machines(cx));
-                    }
-                    if let Some(app) = &this.files {
-                        app.update(cx, |app, cx| app.reload_machines(cx));
+                    this.reload_machines(cx);
+                    if let Some(app) = &this.management {
+                        app.update(cx, |app, cx| app.refresh(cx));
                     }
                 }
             },
@@ -166,6 +170,7 @@ impl Desktop {
             terminal: None,
             review: None,
             files: None,
+            management: None,
             settings: None,
             settings_open_at_press: false,
             account,
@@ -184,9 +189,20 @@ impl Desktop {
         desktop
     }
 
+    /// Has the apps list the machines again, as others are saved now.
+    fn reload_machines(&self, cx: &mut Context<Self>) {
+        if let Some(app) = &self.terminal {
+            app.update(cx, |app, cx| app.reload_machines(cx));
+        }
+        if let Some(app) = &self.files {
+            app.update(cx, |app, cx| app.reload_machines(cx));
+        }
+    }
+
     /// Shows an app, made the first time, and gives it the keys.
     fn show(&mut self, kind: AppKind, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected != kind {
+        let picked = self.selected != kind;
+        if picked {
             self.selected = kind;
             self.save_state();
         }
@@ -219,6 +235,26 @@ impl Desktop {
                 });
                 app.update(cx, |app, cx| app.focus(window, cx));
             }
+            AppKind::Management => match &self.management {
+                Some(app) => app.update(cx, |app, cx| {
+                    // Machines come and go meanwhile.
+                    if picked {
+                        app.refresh(cx);
+                    }
+                    app.focus(window, cx);
+                }),
+                None => {
+                    let app = cx.new(ManagementApp::new);
+                    // Its buttons are drawn here, in the title bar.
+                    cx.observe(&app, |_, _, cx| cx.notify()).detach();
+                    cx.subscribe(&app, |this, _, event: &ManagementEvent, cx| match event {
+                        ManagementEvent::MachinesChanged => this.reload_machines(cx),
+                    })
+                    .detach();
+                    app.update(cx, |app, cx| app.focus(window, cx));
+                    self.management = Some(app);
+                }
+            },
         }
         cx.notify();
     }
@@ -658,6 +694,10 @@ impl Desktop {
                 let app = self.files.as_ref()?;
                 Some(app.update(cx, |app, cx| app.title_row(window, cx)))
             }
+            AppKind::Management => {
+                let app = self.management.as_ref()?;
+                Some(app.update(cx, |app, cx| app.title_row(cx)))
+            }
         }
     }
 
@@ -667,6 +707,7 @@ impl Desktop {
             AppKind::Terminal => self.terminal.clone().map(IntoElement::into_any_element),
             AppKind::Review => self.review.clone().map(IntoElement::into_any_element),
             AppKind::Files => self.files.clone().map(IntoElement::into_any_element),
+            AppKind::Management => self.management.clone().map(IntoElement::into_any_element),
         }
     }
 }

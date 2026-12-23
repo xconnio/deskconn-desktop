@@ -2,6 +2,7 @@
 
 mod account;
 mod desktop;
+mod management;
 mod state;
 
 use gpui::{

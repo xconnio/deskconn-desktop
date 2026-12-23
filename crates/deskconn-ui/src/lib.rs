@@ -35,6 +35,7 @@ impl gpui::AssetSource for Assets {
             "icons/user.svg" => include_bytes!("../assets/icons/user.svg"),
             "icons/sidebar.svg" => include_bytes!("../assets/icons/sidebar.svg"),
             "icons/deskconn.svg" => include_bytes!("../assets/icons/deskconn.svg"),
+            "icons/machines.svg" => include_bytes!("../assets/icons/machines.svg"),
             "icons/review.svg" => include_bytes!("../assets/icons/review.svg"),
             "icons/refresh.svg" => include_bytes!("../assets/icons/refresh.svg"),
             "icons/folder.svg" => include_bytes!("../assets/icons/folder.svg"),
