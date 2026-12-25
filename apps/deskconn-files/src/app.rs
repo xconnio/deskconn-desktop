@@ -15,12 +15,13 @@ use deskconn_ui::theme;
 use deskconn_ui::widgets::{button, tooltip};
 use deskconn_ui::zoom::rems_from_px;
 use gpui::{
-    AnyElement, App, Bounds, Context, Entity, FocusHandle, Focusable, MouseButton, MouseDownEvent, Pixels, Rems,
-    SharedString, Window, actions, anchored, canvas, deferred, div, prelude::*, px, relative,
+    AnyElement, App, Bounds, Context, DragMoveEvent, Entity, ExternalPaths, FocusHandle, Focusable, MouseButton,
+    MouseDownEvent, Pixels, Rems, SharedString, Window, actions, anchored, canvas, deferred, div, prelude::*, px,
+    relative,
 };
 use tokio::sync::{Semaphore, oneshot};
 
-use crate::folder::{Clipboard, FolderEvent, FolderView, size_label};
+use crate::folder::{Clipboard, Dragged, FolderEvent, FolderView, size_label};
 use crate::source::{self, Entry, Progress};
 
 actions!(files_app, [NewTab, CloseTab, NextTab, PreviousTab]);
@@ -132,11 +133,13 @@ impl FilesApp {
             match event {
                 FolderEvent::OpenTab(path) => this.open(machine, path.clone(), window, cx),
                 FolderEvent::Changed(folders) => this.changed(&machine.realm, folders, cx),
-                FolderEvent::Upload(files) => {
-                    let folder = view.read(cx).path.clone();
+                FolderEvent::Upload(files, folder) => {
                     for file in files {
-                        this.upload(&machine, file, &folder, cx);
+                        this.upload(&machine, file, folder, cx);
                     }
+                }
+                FolderEvent::CopyFrom(dragged, folder) => {
+                    this.copy_across(dragged.clone(), machine, folder.clone(), cx)
                 }
                 FolderEvent::Download(entry) => this.ask_to_download(machine, entry.clone(), cx),
             }
@@ -149,11 +152,15 @@ impl FilesApp {
         self.activate(index, window, cx);
     }
 
-    /// Lists the folders again in the tabs that show them.
+    /// Lists the folders again in the tabs that show them, or that show how many items they have.
     fn changed(&mut self, realm: &str, folders: &[String], cx: &mut Context<Self>) {
+        let shows = |path: &String| {
+            let mut folders = folders.iter();
+            folders.any(|folder| folder == path || source::parent_of(folder).as_ref() == Some(path))
+        };
         for tab in &self.tabs {
             tab.update(cx, |tab, cx| {
-                if tab.machine.realm == realm && folders.contains(&tab.path) {
+                if tab.machine.realm == realm && shows(&tab.path) {
                     tab.reload(cx);
                 }
             });
@@ -236,6 +243,23 @@ impl FilesApp {
             total,
             Some((realm, changed)),
             |progress, cancelled| async move { source::upload(&dir, &machine, &file, &folder, &progress, cancelled).await },
+            cx,
+        );
+    }
+
+    /// Copies a file or folder dragged from another machine to folder on machine to.
+    fn copy_across(&mut self, dragged: Dragged, to: Machine, folder: String, cx: &mut Context<Self>) {
+        let Dragged { machine: from, entry } = dragged;
+        let label = format!("{} from {} to {}", entry.name, from.label(), to.label());
+        let total = Ok(listed_size(&entry));
+        let (dir, changed) = (self.dir.clone(), (to.realm.clone(), folder.clone()));
+        self.transfer(
+            label,
+            total,
+            Some(changed),
+            |progress, cancelled| async move {
+                source::copy_across(&dir, &from, &entry, &to, &folder, &progress, cancelled).await
+            },
             cx,
         );
     }
@@ -439,12 +463,29 @@ impl FilesApp {
             .into_any_element()
     }
 
+    fn dragged_over<T>(&mut self, index: usize, event: &DragMoveEvent<T>, window: &mut Window, cx: &mut Context<Self>) {
+        if index != self.active && event.bounds.contains(&event.event.position) {
+            self.activate(index, window, cx);
+        }
+    }
+
     fn render_tab(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let tab = &self.tabs[index];
         let (id, label) = (tab.entity_id(), tab.read(cx).label());
         let active = index == self.active;
-        div()
-            .id(("files-tab", id))
+        let folder = tab.read(cx);
+        let target = div().id(("files-tab", id));
+        folder
+            .drop_target(target, folder.path.clone(), false, tab)
+            // What's dragged over a tab opens it, to be dropped on a folder there.
+            .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<Dragged>, window, cx| {
+                this.dragged_over(index, event, window, cx)
+            }))
+            .on_drag_move(
+                cx.listener(move |this, event: &DragMoveEvent<ExternalPaths>, window, cx| {
+                    this.dragged_over(index, event, window, cx)
+                }),
+            )
             .group("files-tab")
             .flex()
             .flex_row()
