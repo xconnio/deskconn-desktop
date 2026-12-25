@@ -17,8 +17,8 @@ use deskconn_ui::zoom::rems_from_px;
 use gpui::{
     Action, AnyElement, App, ClickEvent, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, Image,
     ImageFormat, KeyDownEvent, MouseButton, MouseDownEvent, ObjectFit, PathPromptOptions, Pixels, Point, RenderImage,
-    ScrollStrategy, SharedString, Size, UniformListScrollHandle, Window, actions, anchored, container_query, deferred,
-    div, img, prelude::*, px, svg, uniform_list,
+    ScrollStrategy, SharedString, Size, StyleRefinement, UniformListScrollHandle, Window, actions, anchored,
+    container_query, deferred, div, img, prelude::*, px, svg, uniform_list,
 };
 
 use crate::dialog::{DialogEvent, NameDialog};
@@ -81,9 +81,61 @@ pub enum FolderEvent {
     OpenTab(String),
     /// What's in these folders of the machine changed.
     Changed(Vec<String>),
-    /// Uploads files to the folder shown.
-    Upload(Vec<PathBuf>),
+    /// Uploads files to the folder at a path.
+    Upload(Vec<PathBuf>, String),
+    /// Copies an entry of another machine to the folder at a path.
+    CopyFrom(Dragged, String),
     Download(Entry),
+}
+
+/// An entry of a machine's, as it's dragged.
+#[derive(Clone)]
+pub struct Dragged {
+    pub machine: Machine,
+    pub entry: Entry,
+}
+
+/// What's dropped on a folder.
+enum Dropped {
+    Files(Vec<PathBuf>),
+    /// An entry, to move if it's of the same machine.
+    Entry(Box<Dragged>),
+}
+
+/// What's drawn under the pointer as an entry is dragged.
+struct DragLabel {
+    entry: Entry,
+    /// Where in the entry it was taken by, which is where the pointer is in this.
+    offset: Point<Pixels>,
+}
+
+impl Render for DragLabel {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let look = kind::look(&self.entry);
+        div().pl(self.offset.x + px(12.)).pt(self.offset.y + px(12.)).child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .max_w(rems_from_px(240.))
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .border_1()
+                .border_color(theme::border())
+                .bg(theme::titlebar())
+                .text_xs()
+                .text_color(theme::foreground())
+                .child(
+                    svg()
+                        .path(look.icon)
+                        .flex_none()
+                        .size(rems_from_px(16.))
+                        .text_color(look.color),
+                )
+                .child(div().min_w_0().truncate().child(self.entry.name.clone())),
+        )
+    }
 }
 
 /// Where a folder's listing goes in the tab's history.
@@ -688,10 +740,92 @@ impl FolderView {
         );
     }
 
+    /// Has element take what's dropped on it, for the folder at path on this view's machine, and
+    /// show that it would. is_link is whether that's a link, which may lead to a file.
+    pub fn drop_target<E: InteractiveElement>(
+        &self,
+        element: E,
+        path: String,
+        is_link: bool,
+        view: &Entity<Self>,
+    ) -> E {
+        fn over(style: StyleRefinement) -> StyleRefinement {
+            style
+                .bg(theme::accent().opacity(0.16))
+                .border_color(theme::accent().opacity(0.7))
+        }
+        let (realm, folder) = (self.machine.realm.clone(), path.clone());
+        let (files_view, files_path, view) = (view.clone(), path.clone(), view.clone());
+        element
+            .can_drop(move |dropped, _, _| {
+                !folder.is_empty()
+                    && dropped.downcast_ref::<Dragged>().is_none_or(|dragged| {
+                        dragged.machine.realm != realm || source::can_move(&dragged.entry, &folder)
+                    })
+            })
+            .drag_over::<ExternalPaths>(|style, _, _, _| over(style))
+            .drag_over::<Dragged>(|style, _, _, _| over(style))
+            .on_drop(move |files: &ExternalPaths, _, cx| {
+                let dropped = Dropped::Files(files.paths().to_vec());
+                files_view.update(cx, |this, cx| this.dropped(dropped, files_path.clone(), is_link, cx));
+            })
+            .on_drop(move |dragged: &Dragged, _, cx| {
+                let dropped = Dropped::Entry(Box::new(dragged.clone()));
+                view.update(cx, |this, cx| this.dropped(dropped, path.clone(), is_link, cx));
+            })
+    }
+
+    /// Uploads, moves or copies what was dropped to the folder at path, or the one a link there
+    /// leads to.
+    fn dropped(&mut self, dropped: Dropped, path: String, is_link: bool, cx: &mut Context<Self>) {
+        if is_link {
+            self.error = None;
+            self.working += 1;
+            let (dir, machine) = (self.dir.clone(), self.machine.clone());
+            let listed = daemon::runtime().spawn(async move { source::list(&dir, &machine, &path, 0).await });
+            cx.spawn(async move |this, cx| {
+                let result = flatten(listed.await);
+                this.update(cx, |this, cx| {
+                    this.working -= 1;
+                    match result {
+                        Ok(listing) => this.dropped(dropped, listing.path, false, cx),
+                        Err(err) => this.error = Some(err.to_string().into()),
+                    }
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+            cx.notify();
+            return;
+        }
+        match dropped {
+            Dropped::Files(files) => cx.emit(FolderEvent::Upload(files, path)),
+            Dropped::Entry(dragged) => self.receive(*dragged, path, cx),
+        }
+    }
+
+    /// Copies what was dragged to the folder at path, or moves it there if it's of this machine.
+    fn receive(&mut self, dragged: Dragged, path: String, cx: &mut Context<Self>) {
+        if dragged.machine.realm != self.machine.realm {
+            cx.emit(FolderEvent::CopyFrom(dragged, path));
+            return;
+        }
+        let mut folders = vec![path.clone()];
+        folders.extend(source::parent_of(&dragged.entry.path));
+        let (dir, machine) = (self.dir.clone(), self.machine.clone());
+        self.work(
+            async move { source::put(&dir, &machine, &dragged.entry, &path, true).await },
+            folders,
+            cx,
+        );
+    }
+
     fn upload(&mut self, _: &Upload, _: &mut Window, cx: &mut Context<Self>) {
         if self.path.is_empty() {
             return;
         }
+        let folder = self.path.clone();
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -701,7 +835,7 @@ impl FolderView {
         cx.spawn(async move |this, cx| {
             let Ok(picked) = picked.await else { return };
             this.update(cx, |this, cx| match picked {
-                Ok(Some(paths)) => cx.emit(FolderEvent::Upload(paths)),
+                Ok(Some(paths)) => cx.emit(FolderEvent::Upload(paths, folder)),
                 Ok(None) => {}
                 Err(err) => {
                     this.error = Some(format!("Couldn't pick files: {err:#}").into());
@@ -825,6 +959,11 @@ impl FolderView {
                 source::name_of(&path).to_owned().into()
             };
             let current = at == last;
+            let crumb = div()
+                .id(("files-crumb", at))
+                .border_1()
+                .border_color(gpui::transparent_black());
+            let crumb = self.drop_target(crumb, path.clone(), false, &cx.entity());
             div()
                 .flex()
                 .items_center()
@@ -834,8 +973,7 @@ impl FolderView {
                     crumb.child(separator.flex_none().text_color(theme::muted().opacity(0.6)))
                 })
                 .child(
-                    div()
-                        .id(("files-crumb", at))
+                    crumb
                         .max_w(rems_from_px(200.))
                         .truncate()
                         .px_1p5()
@@ -902,6 +1040,10 @@ impl FolderView {
         let about = [entry.name.clone(), entry_size(entry), time_label(&entry.mod_time)];
         let about: Vec<_> = about.into_iter().filter(|part| !part.is_empty()).collect();
         let path = entry.path.clone();
+        let dragged = Dragged {
+            machine: self.machine.clone(),
+            entry: entry.clone(),
+        };
         div()
             .id(("files-tile", at))
             .flex_1()
@@ -931,6 +1073,15 @@ impl FolderView {
                 })
             })
             .when(is_cut || entry.hidden, |tile| tile.opacity(0.6))
+            .on_drag(dragged, |dragged, offset, _, cx| {
+                let entry = dragged.entry.clone();
+                cx.new(|_| DragLabel { entry, offset })
+            })
+            // What's dropped on a folder is for it, and not for the one shown, behind it.
+            .when(entry.is_dir || entry.is_symlink, |tile| {
+                let tile = tile.block_mouse_except_scroll();
+                self.drop_target(tile, entry.path.clone(), entry.is_symlink, &cx.entity())
+            })
             .on_any_mouse_down(cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                 if is_secondary(event) {
                     this.open_menu(event.position, Some(path.clone()), window, cx);
@@ -1217,6 +1368,8 @@ impl Render for FolderView {
                     })),
                 )
         });
+        let body = div().id("files-body");
+        let body = self.drop_target(body, self.path.clone(), false, &cx.entity());
         // The dialog is beside the folder's keys, not in them, so that what's typed in it is its
         // own.
         div()
@@ -1263,9 +1416,7 @@ impl Render for FolderView {
                     .child(self.render_toolbar(cx))
                     .children(error)
                     .child(
-                        div()
-                            .id("files-body")
-                            .flex_1()
+                        body.flex_1()
                             .min_h_0()
                             // Off the entries, which take the presses on them.
                             .on_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -1274,12 +1425,6 @@ impl Render for FolderView {
                                 } else {
                                     this.selected = None;
                                     cx.notify();
-                                }
-                            }))
-                            .drag_over::<ExternalPaths>(|body, _, _, _| body.bg(theme::foreground().opacity(0.05)))
-                            .on_drop(cx.listener(|this, dropped: &ExternalPaths, _, cx| {
-                                if !this.path.is_empty() {
-                                    cx.emit(FolderEvent::Upload(dropped.paths().to_vec()));
                                 }
                             }))
                             .child(self.render_entries(cx)),

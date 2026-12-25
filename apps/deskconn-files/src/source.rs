@@ -41,7 +41,7 @@ const BLOCKS_AHEAD: usize = 64;
 /// How long a stream is kept to read more by: the machine closes it after 30 seconds.
 const STREAM_KEPT: Duration = Duration::from_secs(25);
 /// How much of a file is encrypted at a time: with its encryption, it fits a frame.
-const CHUNK: usize = 512 * 1024;
+const CHUNK: usize = 256 * 1024;
 /// How many files and folders are made at a time: with the longest paths, they fit a frame.
 const INIT_AT_ONCE: usize = 200;
 
@@ -253,6 +253,12 @@ pub async fn rename(dir: &Path, machine: &Machine, path: &str, name: &str) -> Re
         .map_err(|err| tidy(err, machine, &format!("rename {}", name_of(path))))
 }
 
+/// Whether moving entry into folder would do anything, and can: it's not there already, and the
+/// folder isn't the entry, or in it.
+pub fn can_move(entry: &Entry, folder: &str) -> bool {
+    parent_of(&entry.path).as_deref() != Some(folder) && !is_within(folder, &entry.path)
+}
+
 /// Copies entry into folder, or moves it there, by another name if its own is taken.
 pub async fn put(dir: &Path, machine: &Machine, entry: &Entry, folder: &str, moved: bool) -> Result<()> {
     let put = async {
@@ -321,6 +327,38 @@ pub async fn upload(
     });
     sent.await
         .map_err(|err| tidy(err, machine, &format!("upload to {folder}")))
+}
+
+/// Copies the file or folder of entry on machine from into folder on machine to, as an upload does.
+/// It goes through this machine, but isn't kept on it.
+pub async fn copy_across(
+    dir: &Path,
+    from: &Machine,
+    entry: &Entry,
+    to: &Machine,
+    folder: &str,
+    progress: &Progress,
+    cancelled: oneshot::Receiver<()>,
+) -> Result<()> {
+    let sent = place(dir, to, folder, &entry.name, cancelled, |temporary| async move {
+        let doing = format!("read {}", entry.name);
+        let tree = machine_tree(dir, from, entry).await;
+        let tree = tree.map_err(|err| tidy(err, from, &doing))?;
+        tree.tell(progress);
+        let (mut out, input) = tokio::io::duplex(CHUNK);
+        let read = async {
+            let read = read_tree(dir, from, &tree, &mut out).await;
+            read.map_err(|err| tidy(err, from, &doing))
+        };
+        tokio::try_join!(
+            biased;
+            read,
+            send(dir, to, &tree, input, folder, &temporary, progress)
+        )?;
+        Ok(tree.is_dir())
+    });
+    sent.await
+        .map_err(|err| tidy(err, to, &format!("copy to {}", to.label())))
 }
 
 /// The file or folder at path on this computer, or the one a link there leads to.
@@ -417,13 +455,13 @@ async fn machine_tree(dir: &Path, machine: &Machine, entry: &Entry) -> Result<Tr
 /// file shares the connection to the machine: cancelled, what was on its way holds up all that's
 /// after it.
 async fn read_tree(dir: &Path, machine: &Machine, tree: &Tree, out: &mut (impl AsyncWrite + Unpin)) -> Result<()> {
-    let reader = Arc::new(FileReader::new(dir, machine, String::new()));
-    for item in tree.files() {
-        reader
-            .read_path(&item.path.to_string_lossy(), 0..item.size, out)
-            .await?;
-    }
-    Ok(())
+    let files = tree
+        .files()
+        .map(|file| (file.path.to_string_lossy().into(), 0..file.size));
+    let files = files.collect();
+    Arc::new(FileReader::new(dir, machine, String::new()))
+        .read_files(files, out)
+        .await
 }
 
 /// Puts a file or folder in folder as name, or another name if that's taken, until it's cancelled.
@@ -465,8 +503,6 @@ async fn place<F: Future<Output = Result<bool>>>(
 
 /// Makes what's in tree in folder, as name, and writes its files from input, which has them one after
 /// the other.
-// ponytail: a file at a time, each a couple of trips to the machine: sending the next before the
-// last is confirmed would do for folders of many small files.
 async fn send(
     dir: &Path,
     machine: &Machine,
@@ -491,37 +527,49 @@ async fn send(
     for entries in entries.chunks(INIT_AT_ONCE) {
         init(&daemon, machine, folder, entries).await?;
     }
-    let files: Vec<_> = tree.files().filter(|file| file.size > 0).collect();
-    // A stream takes file after file, but only its first may take longer than 30 seconds: each large
-    // one starts another.
-    for files in files.chunk_by(|_, next| next.size <= CHUNK as u64) {
-        let input = &mut input;
-        let sent = daemon.with_stream(&machine.realm, FILE_WRITE, |mut stream| async move {
-            let keys = exchange_keys(&mut stream).await?;
-            let mut chunk = vec![0; CHUNK];
-            for file in files {
-                let request = json!({
-                    "op": "write", "path": folder, "rel_path": format!("{name}{}", file.rel), "length": file.size,
-                    "target_is_dir_hint": true,
-                });
-                write_frame(&mut stream, &keys.encrypt(&serde_json::to_vec(&request)?)?).await?;
-                read_reply(&mut stream, &keys).await?;
-                let mut left = file.size;
-                while left > 0 {
-                    let length = left.min(CHUNK as u64) as usize;
-                    input.read_exact(&mut chunk[..length]).await.context("read the file")?;
-                    write_frame(&mut stream, &keys.encrypt(&chunk[..length])?).await?;
-                    left -= length as u64;
-                    progress.done.fetch_add(length as u64, Ordering::Relaxed);
-                }
-                // Once it's all written there.
-                read_reply(&mut stream, &keys).await?;
-            }
-            Ok(())
-        });
-        sent.await?;
+    if tree.files().all(|file| file.size == 0) {
+        return Ok(());
     }
-    Ok(())
+    // Each chunk is a request of its own, as the machine gives each 30 seconds to come. They're sent
+    // one after the other, without waiting for the machine to answer, which would take a trip each.
+    let sent = daemon.with_stream(&machine.realm, FILE_WRITE, |mut stream| async move {
+        let keys = exchange_keys(&mut stream).await?;
+        let (mut answers, mut out) = tokio::io::split(stream);
+        let write = async {
+            let mut chunk = vec![0; CHUNK];
+            // Folders have no size.
+            for file in &tree.items {
+                for offset in (0..file.size).step_by(CHUNK) {
+                    let length = (file.size - offset).min(CHUNK as u64);
+                    let request = json!({
+                        "op": "write", "path": folder, "rel_path": format!("{name}{}", file.rel), "offset": offset,
+                        "length": length, "target_is_dir_hint": true,
+                    });
+                    let bytes = &mut chunk[..length as usize];
+                    input.read_exact(bytes).await.context("read the file")?;
+                    write_frame(&mut out, &keys.encrypt(&serde_json::to_vec(&request)?)?).await?;
+                    write_frame(&mut out, &keys.encrypt(bytes)?).await?;
+                }
+            }
+            anyhow::Ok(())
+        };
+        let confirm = async {
+            for file in &tree.items {
+                for offset in (0..file.size).step_by(CHUNK) {
+                    // As it's opened, and once it's written.
+                    read_reply(&mut answers, &keys).await?;
+                    read_reply(&mut answers, &keys).await?;
+                    let length = (file.size - offset).min(CHUNK as u64);
+                    progress.done.fetch_add(length, Ordering::Relaxed);
+                }
+            }
+            anyhow::Ok(())
+        };
+        // The machine's answer is first, for it to be the error told: writing fails for it.
+        tokio::try_join!(biased; confirm, write)?;
+        Ok(())
+    });
+    sent.await
 }
 
 /// Makes entries in folder: folders, and files of their size, to be written.
@@ -537,7 +585,7 @@ async fn init(daemon: &Daemon, machine: &Machine, folder: &str, entries: &[serde
         .await
 }
 
-async fn read_reply<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, keys: &Keys) -> Result<()> {
+async fn read_reply<S: AsyncRead + Unpin>(stream: &mut S, keys: &Keys) -> Result<()> {
     let reply: StreamReply = serde_json::from_slice(&keys.decrypt(&read_frame(stream).await?)?)?;
     if !reply.ok {
         bail!("{}", reply.error);
@@ -676,12 +724,32 @@ impl FileReader {
     async fn read_path(
         self: &Arc<Self>,
         path: &str,
-        mut range: Range<u64>,
+        range: Range<u64>,
         out: &mut (impl AsyncWrite + Unpin),
     ) -> Result<()> {
-        if range.is_empty() {
+        self.read_files(vec![(path.into(), range)], out).await
+    }
+
+    /// Writes a range of the bytes of each of files, by its path, to out, as they come. The next
+    /// ones are asked for before the last have come, for small ones not to take a trip each.
+    async fn read_files(
+        self: &Arc<Self>,
+        files: Vec<(Arc<str>, Range<u64>)>,
+        out: &mut (impl AsyncWrite + Unpin),
+    ) -> Result<()> {
+        let mut blocks = files.into_iter().flat_map(|(path, range)| {
+            let end = range.end;
+            range.step_by(BLOCK as usize).map(move |offset| Block {
+                path: path.clone(),
+                offset,
+                length: BLOCK.min(end - offset),
+            })
+        });
+        let Some(first) = blocks.next() else {
             return Ok(());
-        }
+        };
+        // Those to ask for before the rest.
+        let mut again = VecDeque::from([first]);
         let kept = {
             let mut idle = self.idle.lock().unwrap();
             idle.retain(|stream| stream.used.elapsed() < STREAM_KEPT);
@@ -692,9 +760,9 @@ impl FileReader {
             Some(stream) => stream,
             None => ReadStream::open(&self.dir, &self.machine).await?,
         };
-        while !range.is_empty() {
-            match stream.next(path, &range).await {
-                Ok(block) => {
+        loop {
+            match stream.next(&mut again, &mut blocks).await {
+                Ok(Some(block)) => {
                     if let Err(err) = out.write_all(&block).await {
                         // Whoever read it has gone, mostly to read another part.
                         let reader = self.clone();
@@ -707,11 +775,13 @@ impl FileReader {
                         });
                         return Err(err.into());
                     }
-                    range.start += block.len() as u64;
                     may_fail = true;
                 }
+                Ok(None) => break,
                 // The machine closes a stream that's left alone, as while a video is paused.
                 Err(_) if may_fail => {
+                    let asked = std::mem::take(&mut stream.asked).into_iter();
+                    again = asked.map(|(block, _)| block).chain(again).collect();
                     stream = ReadStream::open(&self.dir, &self.machine).await?;
                     may_fail = false;
                 }
@@ -728,14 +798,21 @@ impl FileReader {
     }
 }
 
-/// A stream that a machine sends blocks of a file on, in the order they're asked for.
+/// A part of a file, that's asked for at once.
+struct Block {
+    path: Arc<str>,
+    offset: u64,
+    length: u64,
+}
+
+/// A stream that a machine sends blocks of files on, in the order they're asked for.
 struct ReadStream {
     stream: BoxStream,
     keys: Keys,
     /// The connection the stream is on.
     _daemon: Daemon,
-    /// The blocks asked for that are still to come: how long each is, and when it was asked for.
-    asked: VecDeque<(u64, Instant)>,
+    /// The blocks asked for that are still to come, and when each was asked for.
+    asked: VecDeque<(Block, Instant)>,
     /// How many blocks are asked for ahead: enough to keep the way there busy, but no more, as
     /// those on their way hold up what's read after them.
     ahead: usize,
@@ -762,26 +839,35 @@ impl ReadStream {
         })
     }
 
-    /// The next block of range, whose first ones may have been asked for already.
-    async fn next(&mut self, path: &str, range: &Range<u64>) -> Result<Vec<u8>> {
-        let mut offset = range.start + self.asked.iter().map(|(length, _)| length).sum::<u64>();
-        while self.asked.len() < self.ahead && offset < range.end {
-            let length = BLOCK.min(range.end - offset);
-            let request = json!({ "op": "read", "path": path, "offset": offset, "length": length });
+    /// The bytes of the next block, of those asked for already, then again, then blocks, if there's
+    /// one.
+    async fn next(
+        &mut self,
+        again: &mut VecDeque<Block>,
+        blocks: &mut impl Iterator<Item = Block>,
+    ) -> Result<Option<Vec<u8>>> {
+        while self.asked.len() < self.ahead
+            && let Some(block) = again.pop_front().or_else(|| blocks.next())
+        {
+            let request = json!({ "op": "read", "path": &*block.path, "offset": block.offset, "length": block.length });
+            // First, for it to be asked for again if this fails.
+            self.asked.push_back((block, Instant::now()));
             let request = self.keys.encrypt(&serde_json::to_vec(&request)?)?;
             write_frame(&mut self.stream, &request).await?;
-            self.asked.push_back((length, Instant::now()));
-            offset += length;
         }
-        self.receive().await
+        if self.asked.is_empty() {
+            return Ok(None);
+        }
+        self.receive().await.map(Some)
     }
 
     async fn receive(&mut self) -> Result<Vec<u8>> {
-        let (length, asked) = *self.asked.front().context("no block was asked for")?;
+        let (block, asked) = self.asked.front().context("no block was asked for")?;
+        let (length, asked) = (block.length, *asked);
         read_reply(&mut self.stream, &self.keys).await?;
-        let mut block = Vec::new();
-        while (block.len() as u64) < length {
-            block.extend(self.keys.decrypt(&read_frame(&mut self.stream).await?)?);
+        let mut bytes = Vec::new();
+        while (bytes.len() as u64) < length {
+            bytes.extend(self.keys.decrypt(&read_frame(&mut self.stream).await?)?);
         }
         self.asked.pop_front();
         let took = asked.elapsed();
@@ -790,7 +876,7 @@ impl ReadStream {
             self.ahead = blocks_ahead(self.ahead, took, self.quickest);
             self.changed = Instant::now();
         }
-        Ok(block)
+        Ok(bytes)
     }
 }
 
@@ -1042,6 +1128,13 @@ mod tests {
     }
 
     #[test]
+    fn items_move_only_to_where_they_are_not() {
+        let entry: Entry = serde_json::from_value(json!({ "name": "b", "path": "/a/b" })).unwrap();
+        assert!(can_move(&entry, "/a/c") && can_move(&entry, "/") && can_move(&entry, "/a/bc"));
+        assert!(!can_move(&entry, "/a") && !can_move(&entry, "/a/b") && !can_move(&entry, "/a/b/c"));
+    }
+
+    #[test]
     fn permissions_are_read_from_modes() {
         assert_eq!(permissions("-rwxr-x--x"), 0o751);
         assert_eq!(permissions("urw-r--r--"), 0o644);
@@ -1245,6 +1338,78 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "needs a running daemon"]
+    async fn copies_across_whole_or_not_at_all() {
+        // From this machine to itself: it goes the same way as to another.
+        let (dir, machine) = this_machine();
+        let folder = Folder::new("across");
+        std::fs::create_dir(folder.path("to")).unwrap();
+        let data: Vec<u8> = (0..CHUNK * 5 + 7).map(|n| (n % 251) as u8).collect();
+        std::fs::write(folder.path("data.bin"), &data).unwrap();
+        std::fs::set_permissions(folder.path("data.bin"), PermissionsExt::from_mode(0o750)).unwrap();
+        std::fs::write(folder.path("empty"), "").unwrap();
+        std::os::unix::fs::symlink("data.bin", folder.path("link")).unwrap();
+        std::os::unix::fs::symlink("to", folder.path("folder")).unwrap();
+        std::fs::File::create(folder.path("large.bin"))
+            .unwrap()
+            .set_len(8 << 30)
+            .unwrap();
+        let listing = list(&dir, &machine, &folder.path(""), 0).await.unwrap();
+        let entry = |name: &str| listing.entries.iter().find(|entry| entry.name == name).unwrap();
+        let to = folder.path("to");
+
+        for name in ["data.bin", "data.bin", "empty", "link"] {
+            let (done, (_cancel, cancelled)) = (Progress::default(), oneshot::channel());
+            copy_across(&dir, &machine, entry(name), &machine, &to, &done, cancelled)
+                .await
+                .unwrap();
+        }
+        let copied = ["data (2).bin", "data.bin", "empty", "link"];
+        assert_eq!(folder.names("to"), copied);
+        for name in ["data (2).bin", "data.bin", "link"] {
+            assert_eq!(std::fs::read(folder.0.join("to").join(name)).unwrap(), data);
+        }
+        let metadata = std::fs::metadata(folder.path("to/data.bin")).unwrap();
+        assert_eq!(metadata.permissions().mode() & 0o700, 0o700);
+
+        // A file that's gone is refused.
+        let gone = Entry {
+            path: folder.path("gone"),
+            ..entry("empty").clone()
+        };
+        let (done, (_cancel, cancelled)) = (Progress::default(), oneshot::channel());
+        let refused = copy_across(&dir, &machine, &gone, &machine, &to, &done, cancelled).await;
+        assert!(refused.unwrap_err().to_string().contains("doesn't exist"));
+
+        // So is a name that leads out of the folder.
+        let sneaky = Entry {
+            name: "../sneaky".to_owned(),
+            ..entry("empty").clone()
+        };
+        let (done, (_cancel, cancelled)) = (Progress::default(), oneshot::channel());
+        let refused = copy_across(&dir, &machine, &sneaky, &machine, &to, &done, cancelled).await;
+        assert!(refused.unwrap_err().to_string().contains("isn't a name"));
+        assert!(!folder.0.join("sneaky").exists());
+
+        let (done, (cancel, cancelled)) = (Progress::default(), oneshot::channel());
+        let stop = async {
+            while done.done.load(Ordering::Relaxed) == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            drop(cancel);
+        };
+        let large = entry("large.bin");
+        let (sent, ()) = tokio::join!(
+            copy_across(&dir, &machine, large, &machine, &to, &done, cancelled),
+            stop
+        );
+        assert!(sent.is_err());
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(folder.names("to"), copied);
+        assert!(folder.0.join("large.bin").exists());
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a running daemon"]
     async fn folders_go_whole_every_way() {
         let (dir, machine) = this_machine();
         let folder = Folder::new("folders");
@@ -1291,6 +1456,13 @@ mod tests {
         assert_eq!(progress.left_out.into_inner(), 1);
 
         let (progress, (_cancel, cancelled)) = (Progress::default(), oneshot::channel());
+        copy_across(&dir, &machine, entry, &machine, &to, &progress, cancelled)
+            .await
+            .unwrap();
+        same("to/from (2)");
+        assert_eq!(progress.left_out.into_inner(), 1);
+
+        let (progress, (_cancel, cancelled)) = (Progress::default(), oneshot::channel());
         let down = folder.0.join("to/down");
         download(&dir, &machine, entry, &down, &progress, cancelled)
             .await
@@ -1301,7 +1473,7 @@ mod tests {
         let again = download(&dir, &machine, entry, &down, &progress, cancelled).await;
         assert!(again.is_err());
         same("to/down");
-        assert_eq!(folder.names("to"), ["down", "from"]);
+        assert_eq!(folder.names("to"), ["down", "from", "from (2)"]);
 
         // Cancelled under way, nothing is left, but the folder it's from.
         std::fs::File::create(folder.path("from/large"))
@@ -1315,10 +1487,13 @@ mod tests {
             }
             drop(cancel);
         };
-        let (sent, ()) = tokio::join!(upload(&dir, &machine, &local, &to, &progress, cancelled), stop);
+        let (sent, ()) = tokio::join!(
+            copy_across(&dir, &machine, entry, &machine, &to, &progress, cancelled),
+            stop
+        );
         assert!(sent.is_err());
         tokio::time::sleep(Duration::from_millis(500)).await;
-        assert_eq!(folder.names("to"), ["down", "from"]);
+        assert_eq!(folder.names("to"), ["down", "from", "from (2)"]);
         assert!(folder.0.join("from/nothing").exists());
     }
 
