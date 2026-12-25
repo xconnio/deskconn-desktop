@@ -369,18 +369,11 @@ pub async fn download(
 /// Reads an image, whole.
 pub async fn read_image(dir: &Path, machine: &Machine, entry: &Entry) -> Result<Vec<u8>> {
     let read = async {
+        // On a stream of its own, which ends if the image is closed first: what's on its way then
+        // doesn't hold up what's read next, as it does by the daemon's call to read a file.
+        let reader = FileReader::open(dir, machine, entry).await?;
         let mut data = Vec::new();
-        Daemon::connect(dir)
-            .await?
-            .read_file_chunks(&machine.realm, &entry.path, |chunk| {
-                data.extend(chunk);
-                // It may have grown since it was listed.
-                if data.len() as u64 > MAX_IMAGE {
-                    bail!("it's too large");
-                }
-                Ok(())
-            })
-            .await?;
+        reader.read(0..entry.size, &mut data).await?;
         Ok(data)
     };
     read.await
