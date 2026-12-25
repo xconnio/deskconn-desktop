@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -21,7 +21,7 @@ use gpui::{
 use tokio::sync::{Semaphore, oneshot};
 
 use crate::folder::{Clipboard, FolderEvent, FolderView, size_label};
-use crate::source::{self, Entry};
+use crate::source::{self, Entry, Progress};
 
 actions!(files_app, [NewTab, CloseTab, NextTab, PreviousTab]);
 
@@ -45,9 +45,7 @@ enum State {
 struct Transfer {
     id: usize,
     label: SharedString,
-    /// Its bytes, and how many of them are through. A link's aren't known: they're 0.
-    total: u64,
-    done: Arc<AtomicU64>,
+    progress: Arc<Progress>,
     state: State,
     /// Cancels it as it's dropped.
     cancel: Option<oneshot::Sender<()>>,
@@ -226,7 +224,8 @@ impl FilesApp {
         let name = file.file_name().unwrap_or(file.as_os_str()).to_string_lossy();
         let label = format!("{name} to {}", machine.label());
         let total = match std::fs::metadata(file) {
-            Ok(metadata) if metadata.is_dir() => Err("Folders can't be uploaded, only files".to_owned()),
+            // What's in a folder is only known once it's gone through.
+            Ok(metadata) if metadata.is_dir() => Ok(0),
             Ok(metadata) => Ok(metadata.len()),
             Err(err) => Err(format!("Couldn't read it: {err}")),
         };
@@ -236,7 +235,7 @@ impl FilesApp {
             label,
             total,
             Some((realm, changed)),
-            |done, cancelled| async move { source::upload(&dir, &machine, &file, &folder, &done, cancelled).await },
+            |progress, cancelled| async move { source::upload(&dir, &machine, &file, &folder, &progress, cancelled).await },
             cx,
         );
     }
@@ -250,7 +249,7 @@ impl FilesApp {
             this.update(cx, |this, cx| {
                 let label = format!("{} from {}", entry.name, machine.label());
                 let (total, local) = match picked {
-                    Ok(Some(local)) => (Ok(if entry.is_symlink { 0 } else { entry.size }), local),
+                    Ok(Some(local)) => (Ok(listed_size(&entry)), local),
                     Ok(None) => return,
                     Err(err) => (Err(format!("Couldn't pick where to: {err:#}")), PathBuf::new()),
                 };
@@ -259,8 +258,8 @@ impl FilesApp {
                     label,
                     total,
                     None,
-                    |done, cancelled| async move {
-                        source::download(&dir, &machine, &entry.path, &local, &done, cancelled).await
+                    |progress, cancelled| async move {
+                        source::download(&dir, &machine, &entry, &local, &progress, cancelled).await
                     },
                     cx,
                 );
@@ -277,7 +276,7 @@ impl FilesApp {
         label: String,
         total: Result<u64, String>,
         changed: Option<(String, String)>,
-        run: impl FnOnce(Arc<AtomicU64>, oneshot::Receiver<()>) -> F,
+        run: impl FnOnce(Arc<Progress>, oneshot::Receiver<()>) -> F,
         cx: &mut Context<Self>,
     ) {
         // Those that are over have been seen by now.
@@ -285,12 +284,11 @@ impl FilesApp {
             .retain(|transfer| matches!(transfer.state, State::Running | State::Failed(_)));
         let id = self.next_transfer;
         self.next_transfer += 1;
-        let done = Arc::new(AtomicU64::new(0));
+        let progress = Arc::new(Progress::default());
         let mut transfer = Transfer {
             id,
             label: label.into(),
-            total: 0,
-            done: done.clone(),
+            progress: progress.clone(),
             state: State::Running,
             cancel: None,
             task: None,
@@ -300,8 +298,8 @@ impl FilesApp {
             Ok(total) => {
                 let (cancel, cancelled) = oneshot::channel();
                 let (finish, finished) = oneshot::channel();
-                let (running, permits) = (run(done, cancelled), self.permits.clone());
-                transfer.total = total;
+                progress.total.store(total, Ordering::Relaxed);
+                let (running, permits) = (run(progress, cancelled), self.permits.clone());
                 transfer.cancel = Some(cancel);
                 transfer.task = Some(daemon::runtime().spawn(async move {
                     let _permit = permits.acquire().await;
@@ -590,21 +588,27 @@ impl FilesApp {
 
     fn render_transfer(&self, transfer: &Transfer, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let id = transfer.id;
-        let done = transfer.done.load(Ordering::Relaxed);
+        let done = transfer.progress.done.load(Ordering::Relaxed);
+        let total = transfer.progress.total.load(Ordering::Relaxed);
+        let left_out = transfer.progress.left_out.load(Ordering::Relaxed);
         let running = matches!(transfer.state, State::Running);
         let (status, color): (SharedString, _) = match &transfer.state {
             State::Running if transfer.cancel.is_none() => ("Cancelling…".into(), theme::muted()),
-            State::Running if transfer.total == 0 => (size_label(done).into(), theme::muted()),
+            State::Running if total == 0 => (size_label(done).into(), theme::muted()),
             State::Running => (
-                format!("{} of {}", size_label(done), size_label(transfer.total)).into(),
+                format!("{} of {}", size_label(done), size_label(total)).into(),
                 theme::muted(),
+            ),
+            State::Done if left_out > 0 => (
+                format!("Done, but for {left_out} links or special files, which aren't copied").into(),
+                theme::error(),
             ),
             State::Done => ("Done".into(), theme::muted()),
             State::Cancelled => ("Cancelled".into(), theme::muted()),
             State::Failed(why) => (why.clone().into(), theme::error()),
         };
         // The file may have changed size since it was listed.
-        let fraction = (done as f32 / transfer.total.max(1) as f32).min(1.);
+        let fraction = (done as f32 / total.max(1) as f32).min(1.);
         div()
             .flex()
             .flex_none()
@@ -621,7 +625,7 @@ impl FilesApp {
                     .text_color(theme::foreground())
                     .child(transfer.label.clone()),
             )
-            .when(running, |row| {
+            .when(running && total > 0, |row| {
                 row.child(
                     div()
                         .flex_none()
@@ -653,6 +657,15 @@ impl FilesApp {
                         cx.notify();
                     })),
             )
+    }
+}
+
+/// How large an entry was as it was listed; 0 for what that doesn't say.
+fn listed_size(entry: &Entry) -> u64 {
+    if entry.is_dir || entry.is_symlink {
+        0
+    } else {
+        entry.size
     }
 }
 

@@ -6,9 +6,9 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use std::ops::Range;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -19,7 +19,7 @@ use deskconn_daemon::{BoxStream, Daemon, Machine};
 use deskconn_terminal::{Keys, exchange_keys, read_frame, write_frame};
 use serde::{Deserialize, Deserializer};
 use serde_json::json;
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::oneshot;
 
 /// How many of a folder's entries are listed at a time: a listing is one message, of 1 MiB at
@@ -42,6 +42,8 @@ const BLOCKS_AHEAD: usize = 64;
 const STREAM_KEPT: Duration = Duration::from_secs(25);
 /// How much of a file is encrypted at a time: with its encryption, it fits a frame.
 const CHUNK: usize = 512 * 1024;
+/// How many files and folders are made at a time: with the longest paths, they fit a frame.
+const INIT_AT_ONCE: usize = 200;
 
 const FILE_BROWSE: &str = "com.deskconn.file.browse";
 const FILE_RENAME: &str = "com.deskconn.file.rename";
@@ -72,6 +74,57 @@ pub struct Entry {
     /// How many entries a folder has, if it could be read.
     #[serde(default)]
     pub item_count: Option<usize>,
+    /// Its mode as Go writes it: its permissions, after letters for the rest, as "urwxr-xr-x".
+    #[serde(default)]
+    mode: String,
+    /// "file", "directory", "symlink" or "other".
+    #[serde(default, rename = "type")]
+    kind: String,
+}
+
+/// How far a transfer is.
+#[derive(Default)]
+pub struct Progress {
+    pub done: AtomicU64,
+    /// All its bytes; 0 until they're known.
+    pub total: AtomicU64,
+    /// How many links, and other things that aren't files, are left out of a folder.
+    pub left_out: AtomicUsize,
+}
+
+/// A file to be sent, or a folder and all that's in it.
+struct Tree {
+    /// The file, or the folder, and then what's in it, each folder before what's in that.
+    items: Vec<Item>,
+    /// How many links, and other things that aren't files, there are, which aren't sent: links in a
+    /// folder may lead anywhere, even back to it.
+    left_out: usize,
+}
+
+struct Item {
+    /// Its path from the one sent, which has none: "/src/main.rs".
+    rel: String,
+    /// Where it is.
+    path: PathBuf,
+    size: u64,
+    mode: u32,
+    is_dir: bool,
+}
+
+impl Tree {
+    fn is_dir(&self) -> bool {
+        self.items.first().is_some_and(|item| item.is_dir)
+    }
+
+    fn files(&self) -> impl Iterator<Item = &Item> {
+        self.items.iter().filter(|item| !item.is_dir)
+    }
+
+    fn tell(&self, progress: &Progress) {
+        let total = self.files().map(|file| file.size).sum();
+        progress.total.store(total, Ordering::Relaxed);
+        progress.left_out.store(self.left_out, Ordering::Relaxed);
+    }
 }
 
 /// A folder's entries, folders first, by name: the first of them, and where the rest go on from.
@@ -89,6 +142,13 @@ pub struct Listing {
     is_dir: bool,
     #[serde(default)]
     link_target: String,
+    /// A file's size, and its mode and kind, as an entry has them.
+    #[serde(default)]
+    size: u64,
+    #[serde(default)]
+    mode: String,
+    #[serde(default, rename = "type")]
+    kind: String,
 }
 
 fn null_as_empty<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Entry>, D::Error> {
@@ -109,26 +169,31 @@ pub async fn list(dir: &Path, machine: &Machine, path: &str, at_least: usize) ->
     let doing = format!("open {}", if path.is_empty() { "the home folder" } else { path });
     let listed = async {
         let daemon = Daemon::connect(dir).await?;
-        let mut path = remote_path(path);
-        for _ in 0..LINKS {
-            let mut listing = browse(&daemon, machine, &path, "", PAGE).await?;
-            if !listing.link_target.is_empty() {
-                path = link_path(&listing.path, &listing.link_target);
-                continue;
-            }
-            if !listing.is_dir {
-                bail!("{} is a file, not a folder", listing.path);
-            }
-            while listing.entries.len() < at_least && !listing.next.is_empty() {
-                let more = browse(&daemon, machine, &path, &listing.next, PAGE).await?;
-                listing.entries.extend(more.entries);
-                listing.next = more.next;
-            }
-            return Ok(listing);
+        let mut listing = follow(&daemon, machine, &remote_path(path), PAGE).await?;
+        if !listing.is_dir {
+            bail!("{} is a file, not a folder", listing.path);
         }
-        bail!("too many links")
+        while listing.entries.len() < at_least && !listing.next.is_empty() {
+            let more = browse(&daemon, machine, &listing.path, &listing.next, PAGE).await?;
+            listing.entries.extend(more.entries);
+            listing.next = more.next;
+        }
+        Ok(listing)
     };
     in_time(listed).await.map_err(|err| tidy(err, machine, &doing))
+}
+
+/// What's at path, or where the links there lead to: with the first entries, if it's a folder.
+async fn follow(daemon: &Daemon, machine: &Machine, path: &str, limit: usize) -> Result<Listing> {
+    let mut path = path.to_owned();
+    for _ in 0..LINKS {
+        let listing = browse(daemon, machine, &path, "", limit).await?;
+        if listing.link_target.is_empty() {
+            return Ok(listing);
+        }
+        path = link_path(&listing.path, &listing.link_target);
+    }
+    bail!("too many links")
 }
 
 /// Lists more of the folder at path, from where its listing left off.
@@ -166,7 +231,8 @@ pub async fn create_folder(dir: &Path, machine: &Machine, parent: &str, name: &s
         check_name(parent, name)?;
         let daemon = Daemon::connect(dir).await?;
         refuse_taken(&daemon, machine, &join(parent, name)).await?;
-        init(&daemon, machine, parent, name, 0, 0o755, true).await
+        let folder = json!({ "rel_path": name, "size": 0, "mode": 0o755, "is_dir": true });
+        init(&daemon, machine, parent, &[folder]).await
     };
     created
         .await
@@ -219,25 +285,167 @@ pub async fn delete(dir: &Path, machine: &Machine, path: &str) -> Result<()> {
         .map_err(|err| tidy(err, machine, &format!("delete {}", name_of(path))))
 }
 
-/// Uploads the file at local into folder, by another name if its own is taken, adding to done the
-/// bytes sent, until it's cancelled, as by dropping the sender.
-///
-/// It goes by a name of its own until it's whole: the machine makes room for all of it first, so
-/// one cut short would look whole.
+/// Uploads the file or folder at local into folder, by another name if its own is taken, telling
+/// progress, until it's cancelled, as by dropping the sender.
 pub async fn upload(
     dir: &Path,
     machine: &Machine,
     local: &Path,
     folder: &str,
-    done: &AtomicU64,
+    progress: &Progress,
     cancelled: oneshot::Receiver<()>,
 ) -> Result<()> {
     let name = local.file_name().context("not a file")?.to_string_lossy();
+    let sent = place(dir, machine, folder, &name, cancelled, |temporary| async move {
+        let tree = local_tree(local)?;
+        tree.tell(progress);
+        let (mut out, input) = tokio::io::duplex(CHUNK);
+        let read = async {
+            for item in tree.files() {
+                let reading = || format!("read {}", item.path.display());
+                let file = tokio::fs::File::open(&item.path).await.with_context(reading)?;
+                let read = tokio::io::copy(&mut file.take(item.size), &mut out).await?;
+                if read < item.size {
+                    bail!("{} changed while it was read", item.path.display());
+                }
+            }
+            Ok(())
+        };
+        // Reading is first, for its error to be the one told: sending fails for want of it.
+        tokio::try_join!(
+            biased;
+            read,
+            send(dir, machine, &tree, input, folder, &temporary, progress)
+        )?;
+        Ok(tree.is_dir())
+    });
+    sent.await
+        .map_err(|err| tidy(err, machine, &format!("upload to {folder}")))
+}
+
+/// The file or folder at path on this computer, or the one a link there leads to.
+fn local_tree(path: &Path) -> Result<Tree> {
+    let mut tree = Tree {
+        items: Vec::new(),
+        left_out: 0,
+    };
+    let mut left = vec![(String::new(), path.to_owned())];
+    while let Some((rel, path)) = left.pop() {
+        let reading = || format!("read {}", path.display());
+        let metadata = if rel.is_empty() {
+            std::fs::metadata(&path)
+        } else {
+            std::fs::symlink_metadata(&path)
+        };
+        let metadata = metadata.with_context(reading)?;
+        if metadata.is_dir() {
+            for entry in std::fs::read_dir(&path).with_context(reading)? {
+                let entry = entry.with_context(reading)?;
+                left.push((format!("{rel}/{}", entry.file_name().to_string_lossy()), entry.path()));
+            }
+        } else if !metadata.is_file() {
+            if rel.is_empty() {
+                bail!("it isn't a file or a folder");
+            }
+            tree.left_out += 1;
+            continue;
+        }
+        tree.items.push(Item {
+            rel,
+            path,
+            size: if metadata.is_dir() { 0 } else { metadata.len() },
+            mode: metadata.permissions().mode(),
+            is_dir: metadata.is_dir(),
+        });
+    }
+    Ok(tree)
+}
+
+/// The file or folder of entry on machine, or the one it leads to, as it is now: it may have changed
+/// since it was listed.
+async fn machine_tree(dir: &Path, machine: &Machine, entry: &Entry) -> Result<Tree> {
+    let daemon = Daemon::connect(dir).await?;
+    let top = follow(&daemon, machine, &entry.path, 1).await?;
+    if !top.is_dir && top.kind != "file" {
+        bail!("it isn't a file or a folder");
+    }
+    let item = |rel: String, path: String, size: u64, mode: &str, is_dir: bool| Item {
+        rel,
+        path: path.into(),
+        size: if is_dir { 0 } else { size },
+        mode: permissions(mode),
+        is_dir,
+    };
+    let mut tree = Tree {
+        items: vec![item(String::new(), top.path.clone(), top.size, &top.mode, top.is_dir)],
+        left_out: 0,
+    };
+    let mut left = Vec::new();
+    if top.is_dir {
+        left.push((String::new(), top.path));
+    }
+    while let Some((above, path)) = left.pop() {
+        let mut next = String::new();
+        loop {
+            let listing = browse(&daemon, machine, &path, &next, PAGE).await?;
+            for entry in listing.entries {
+                if !entry.is_dir && entry.kind != "file" {
+                    tree.left_out += 1;
+                    continue;
+                }
+                // It's to be a path elsewhere, and the name is the machine's word.
+                check_name("/", &entry.name)?;
+                let rel = format!("{above}/{}", entry.name);
+                if entry.is_dir {
+                    left.push((rel.clone(), entry.path.clone()));
+                }
+                tree.items
+                    .push(item(rel, entry.path, entry.size, &entry.mode, entry.is_dir));
+            }
+            next = listing.next;
+            if next.is_empty() {
+                break;
+            }
+        }
+    }
+    Ok(tree)
+}
+
+/// Writes the files of tree, on machine, to out, one after the other.
+///
+/// They're read on a stream of their own, which ends as it's cancelled. The daemon's call to read a
+/// file shares the connection to the machine: cancelled, what was on its way holds up all that's
+/// after it.
+async fn read_tree(dir: &Path, machine: &Machine, tree: &Tree, out: &mut (impl AsyncWrite + Unpin)) -> Result<()> {
+    let reader = Arc::new(FileReader::new(dir, machine, String::new()));
+    for item in tree.files() {
+        reader
+            .read_path(&item.path.to_string_lossy(), 0..item.size, out)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Puts a file or folder in folder as name, or another name if that's taken, until it's cancelled.
+/// send sends it there, by the name it's given, and says whether it's a folder.
+///
+/// It goes by a name of its own until it's whole: the machine makes room for all of it first, so
+/// one cut short would look whole.
+async fn place<F: Future<Output = Result<bool>>>(
+    dir: &Path,
+    machine: &Machine,
+    folder: &str,
+    name: &str,
+    cancelled: oneshot::Receiver<()>,
+    send: impl FnOnce(String) -> F,
+) -> Result<()> {
+    // It's to be a path there, and the name may be another machine's word.
+    check_name(folder, name)?;
     let temporary = temporary_name();
     let sent = async {
+        let is_dir = send(temporary.clone()).await?;
         let daemon = Daemon::connect(dir).await?;
-        send(&daemon, machine, local, folder, &temporary, done).await?;
-        let to = free_path(&daemon, machine, folder, &name, false).await?;
+        let to = free_path(&daemon, machine, folder, name, is_dir).await?;
         rename_to(&daemon, machine, &join(folder, &temporary), &to).await
     };
     let sent = tokio::select! {
@@ -247,72 +455,78 @@ pub async fn upload(
         sent = sent => sent,
     };
     if sent.is_err() {
-        // On another connection: the upload's went with it, which is what stops it.
+        // On another connection: the one it was sent on went with it, which is what stops it.
         if let Ok(daemon) = Daemon::connect(dir).await {
             let _ = remove(&daemon, machine, &join(folder, &temporary)).await;
         }
     }
-    sent.map_err(|err| tidy(err, machine, &format!("upload to {folder}")))
+    sent
 }
 
-/// Sends the file at local to folder, as name.
+/// Makes what's in tree in folder, as name, and writes its files from input, which has them one after
+/// the other.
+// ponytail: a file at a time, each a couple of trips to the machine: sending the next before the
+// last is confirmed would do for folders of many small files.
 async fn send(
-    daemon: &Daemon,
+    dir: &Path,
     machine: &Machine,
-    local: &Path,
+    tree: &Tree,
+    mut input: impl AsyncRead + Unpin,
     folder: &str,
     name: &str,
-    done: &AtomicU64,
+    progress: &Progress,
 ) -> Result<()> {
-    let mut file = std::fs::File::open(local).with_context(|| format!("read {}", local.display()))?;
-    let metadata = file.metadata()?;
-    let size = metadata.len();
-    // Its owner's to write, as the machine opens it again to write it.
-    let mode = metadata.permissions().mode() & 0o777 | 0o200;
-    init(daemon, machine, folder, name, size, mode, false).await?;
-    if size == 0 {
-        return Ok(());
+    let daemon = Daemon::connect(dir).await?;
+    let mut entries = Vec::new();
+    for item in &tree.items {
+        if let Some((_, name)) = item.rel.rsplit_once('/') {
+            check_name(folder, name)?;
+        }
+        // Its owner's to write, as the machine opens it again to write it.
+        let mode = item.mode & 0o777 | if item.is_dir { 0o700 } else { 0o200 };
+        entries.push(json!({
+            "rel_path": format!("{name}{}", item.rel), "size": item.size, "mode": mode, "is_dir": item.is_dir,
+        }));
     }
-    daemon
-        .with_stream(&machine.realm, FILE_WRITE, |mut stream| async move {
-            let request = json!({
-                "op": "write", "path": folder, "rel_path": name, "length": size, "target_is_dir_hint": true,
-            });
+    for entries in entries.chunks(INIT_AT_ONCE) {
+        init(&daemon, machine, folder, entries).await?;
+    }
+    let files: Vec<_> = tree.files().filter(|file| file.size > 0).collect();
+    // A stream takes file after file, but only its first may take longer than 30 seconds: each large
+    // one starts another.
+    for files in files.chunk_by(|_, next| next.size <= CHUNK as u64) {
+        let input = &mut input;
+        let sent = daemon.with_stream(&machine.realm, FILE_WRITE, |mut stream| async move {
             let keys = exchange_keys(&mut stream).await?;
-            write_frame(&mut stream, &keys.encrypt(&serde_json::to_vec(&request)?)?).await?;
-            read_reply(&mut stream, &keys).await?;
-            let mut left = size;
             let mut chunk = vec![0; CHUNK];
-            while left > 0 {
-                let length = left.min(CHUNK as u64) as usize;
-                std::io::Read::read_exact(&mut file, &mut chunk[..length])
-                    .with_context(|| format!("read {}", local.display()))?;
-                write_frame(&mut stream, &keys.encrypt(&chunk[..length])?).await?;
-                left -= length as u64;
-                done.fetch_add(length as u64, Ordering::Relaxed);
+            for file in files {
+                let request = json!({
+                    "op": "write", "path": folder, "rel_path": format!("{name}{}", file.rel), "length": file.size,
+                    "target_is_dir_hint": true,
+                });
+                write_frame(&mut stream, &keys.encrypt(&serde_json::to_vec(&request)?)?).await?;
+                read_reply(&mut stream, &keys).await?;
+                let mut left = file.size;
+                while left > 0 {
+                    let length = left.min(CHUNK as u64) as usize;
+                    input.read_exact(&mut chunk[..length]).await.context("read the file")?;
+                    write_frame(&mut stream, &keys.encrypt(&chunk[..length])?).await?;
+                    left -= length as u64;
+                    progress.done.fetch_add(length as u64, Ordering::Relaxed);
+                }
+                // Once it's all written there.
+                read_reply(&mut stream, &keys).await?;
             }
-            // Once it's all written there.
-            read_reply(&mut stream, &keys).await
-        })
-        .await
+            Ok(())
+        });
+        sent.await?;
+    }
+    Ok(())
 }
 
-/// Makes a folder of name in folder, or a file of size to be written.
-async fn init(
-    daemon: &Daemon,
-    machine: &Machine,
-    folder: &str,
-    name: &str,
-    size: u64,
-    mode: u32,
-    is_dir: bool,
-) -> Result<()> {
-    let request = json!({
-        "op": "init",
-        "path": folder,
-        "entries": [{ "rel_path": name, "size": size, "mode": mode, "is_dir": is_dir }],
-        "target_is_dir_hint": true,
-    });
+/// Makes entries in folder: folders, and files of their size, to be written.
+async fn init(daemon: &Daemon, machine: &Machine, folder: &str, entries: &[serde_json::Value]) -> Result<()> {
+    let request = json!({ "op": "init", "path": folder, "entries": entries, "target_is_dir_hint": true });
     let request = serde_json::to_vec(&request)?;
     daemon
         .with_stream(&machine.realm, FILE_INIT, |mut stream| async move {
@@ -331,28 +545,42 @@ async fn read_reply<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, keys: &Ke
     Ok(())
 }
 
-/// Downloads the file at path to local, replacing what's there once it's whole, adding to done the
-/// bytes written, until it's cancelled, as by dropping the sender.
+/// Downloads the file or folder of entry to local, once it's whole, telling progress, until it's
+/// cancelled, as by dropping the sender. It replaces a file that's there, but not a folder.
 pub async fn download(
     dir: &Path,
     machine: &Machine,
-    path: &str,
+    entry: &Entry,
     local: &Path,
-    done: &AtomicU64,
+    progress: &Progress,
     cancelled: oneshot::Receiver<()>,
 ) -> Result<()> {
     let temporary = local.with_file_name(temporary_name());
     let received = async {
-        let daemon = Daemon::connect(dir).await?;
+        let tree = machine_tree(dir, machine, entry).await?;
+        tree.tell(progress);
         let writing = || format!("write {}", local.display());
-        let mut file = std::fs::File::create_new(&temporary).with_context(writing)?;
-        daemon
-            .read_file_chunks(&machine.realm, path, |chunk| {
-                file.write_all(&chunk).with_context(writing)?;
-                done.fetch_add(chunk.len() as u64, Ordering::Relaxed);
-                Ok(())
-            })
-            .await?;
+        let (mut out, input) = tokio::io::duplex(CHUNK);
+        // Reading keeps its end open, so writing only ends once it has it all, or as reading fails.
+        tokio::try_join!(read_tree(dir, machine, &tree, &mut out), async {
+            write_tree(&tree, input, &temporary, progress)
+                .await
+                .with_context(writing)
+        })?;
+        if let [file] = &tree.items[..]
+            && !file.is_dir
+            && file.size == 0
+        {
+            // Those in /proc say they're empty, but aren't: they're read to their end, and small.
+            let mut to = std::fs::File::create(&temporary).with_context(writing)?;
+            let daemon = Daemon::connect(dir).await?;
+            daemon
+                .read_file_chunks(&machine.realm, &entry.path, |chunk| {
+                    progress.done.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+                    to.write_all(&chunk).with_context(writing)
+                })
+                .await?;
+        }
         std::fs::rename(&temporary, local).with_context(writing)
     };
     let received = tokio::select! {
@@ -361,9 +589,39 @@ pub async fn download(
         received = received => received,
     };
     if received.is_err() {
-        let _ = std::fs::remove_file(&temporary);
+        let _ = std::fs::remove_file(&temporary).or_else(|_| std::fs::remove_dir_all(&temporary));
     }
-    received.map_err(|err| tidy(err, machine, &format!("download {}", name_of(path))))
+    received.map_err(|err| tidy(err, machine, &format!("download {}", entry.name)))
+}
+
+/// Makes what's in tree at path on this computer, its files from input, which has them one after the
+/// other.
+async fn write_tree(tree: &Tree, mut input: impl AsyncRead + Unpin, path: &Path, progress: &Progress) -> Result<()> {
+    let mut chunk = vec![0; CHUNK];
+    for item in &tree.items {
+        let to = path.join(item.rel.trim_start_matches('/'));
+        // A path of nothing joined ends in a separator, which a file's can't.
+        let to = if item.rel.is_empty() { path } else { &to };
+        if item.is_dir {
+            std::fs::DirBuilder::new().mode(item.mode & 0o777 | 0o700).create(to)?;
+            continue;
+        }
+        let mut options = std::fs::OpenOptions::new();
+        let mut file = options
+            .write(true)
+            .create_new(true)
+            .mode(item.mode & 0o777 | 0o600)
+            .open(to)?;
+        let mut left = item.size;
+        while left > 0 {
+            let length = left.min(CHUNK as u64) as usize;
+            input.read_exact(&mut chunk[..length]).await?;
+            file.write_all(&chunk[..length])?;
+            left -= length as u64;
+            progress.done.fetch_add(length as u64, Ordering::Relaxed);
+        }
+    }
+    Ok(())
 }
 
 /// Reads an image, whole.
@@ -390,14 +648,18 @@ pub struct FileReader {
 }
 
 impl FileReader {
-    /// A reader of the file of entry, once its first byte is read, to know that it can be.
-    pub async fn open(dir: &Path, machine: &Machine, entry: &Entry) -> Result<Arc<Self>> {
-        let reader = Arc::new(Self {
+    fn new(dir: &Path, machine: &Machine, path: String) -> Self {
+        Self {
             dir: dir.to_owned(),
             machine: machine.clone(),
-            path: entry.path.clone(),
+            path,
             idle: Mutex::default(),
-        });
+        }
+    }
+
+    /// A reader of the file of entry, once its first byte is read, to know that it can be.
+    pub async fn open(dir: &Path, machine: &Machine, entry: &Entry) -> Result<Arc<Self>> {
+        let reader = Arc::new(Self::new(dir, machine, entry.path.clone()));
         reader
             .read(0..entry.size.min(1), &mut tokio::io::sink())
             .await
@@ -406,7 +668,20 @@ impl FileReader {
     }
 
     /// Writes a range of the file's bytes to out, as they come.
-    pub async fn read(self: &Arc<Self>, mut range: Range<u64>, out: &mut (impl AsyncWrite + Unpin)) -> Result<()> {
+    pub async fn read(self: &Arc<Self>, range: Range<u64>, out: &mut (impl AsyncWrite + Unpin)) -> Result<()> {
+        self.read_path(&self.path, range, out).await
+    }
+
+    /// Writes a range of the bytes of the file at path to out, as they come.
+    async fn read_path(
+        self: &Arc<Self>,
+        path: &str,
+        mut range: Range<u64>,
+        out: &mut (impl AsyncWrite + Unpin),
+    ) -> Result<()> {
+        if range.is_empty() {
+            return Ok(());
+        }
         let kept = {
             let mut idle = self.idle.lock().unwrap();
             idle.retain(|stream| stream.used.elapsed() < STREAM_KEPT);
@@ -418,7 +693,7 @@ impl FileReader {
             None => ReadStream::open(&self.dir, &self.machine).await?,
         };
         while !range.is_empty() {
-            match stream.next(&self.path, &range).await {
+            match stream.next(path, &range).await {
                 Ok(block) => {
                     if let Err(err) = out.write_all(&block).await {
                         // Whoever read it has gone, mostly to read another part.
@@ -526,6 +801,13 @@ fn blocks_ahead(ahead: usize, took: Duration, quickest: Duration) -> usize {
     } else {
         (ahead - ahead / 4).max(2)
     }
+}
+
+/// The permissions in a mode as Go writes it: its last nine letters.
+fn permissions(mode: &str) -> u32 {
+    let start = mode.len().saturating_sub(9);
+    let bits = mode.as_bytes()[start..].iter();
+    bits.fold(0, |mode, &bit| mode << 1 | u32::from(bit != b'-'))
 }
 
 /// A name for a file until it's whole, which no other has.
@@ -760,6 +1042,13 @@ mod tests {
     }
 
     #[test]
+    fn permissions_are_read_from_modes() {
+        assert_eq!(permissions("-rwxr-x--x"), 0o751);
+        assert_eq!(permissions("urw-r--r--"), 0o644);
+        assert_eq!(permissions(""), 0);
+    }
+
+    #[test]
     fn taken_names_are_numbered_before_the_extension() {
         assert_eq!(numbered("notes.txt", 1, false), "notes.txt");
         assert_eq!(numbered("notes.txt", 2, false), "notes (2).txt");
@@ -906,18 +1195,20 @@ mod tests {
         std::fs::write(&from, &data).unwrap();
 
         for _ in 0..2 {
-            let (done, (_cancel, cancelled)) = (AtomicU64::new(0), oneshot::channel());
+            let (done, (_cancel, cancelled)) = (Progress::default(), oneshot::channel());
             upload(&dir, &machine, &from, &folder.path("to"), &done, cancelled)
                 .await
                 .unwrap();
-            assert_eq!(done.into_inner(), data.len() as u64);
+            assert_eq!(done.done.into_inner(), data.len() as u64);
         }
         assert_eq!(folder.names("to"), ["data (2).bin", "data.bin"]);
         assert_eq!(std::fs::read(folder.path("to/data (2).bin")).unwrap(), data);
 
-        let (done, (_cancel, cancelled)) = (AtomicU64::new(0), oneshot::channel());
+        let (done, (_cancel, cancelled)) = (Progress::default(), oneshot::channel());
         let back = folder.0.join("back.bin");
-        download(&dir, &machine, &folder.path("data.bin"), &back, &done, cancelled)
+        let listing = list(&dir, &machine, &folder.path(""), 0).await.unwrap();
+        let entry = |name: &str| listing.entries.iter().find(|entry| entry.name == name).unwrap();
+        download(&dir, &machine, entry("data.bin"), &back, &done, cancelled)
             .await
             .unwrap();
         assert_eq!(std::fs::read(&back).unwrap(), data);
@@ -925,9 +1216,9 @@ mod tests {
         // Cancelled under way, with much more to go, each leaves nothing behind.
         let large = folder.0.join("large.bin");
         std::fs::File::create(&large).unwrap().set_len(8 << 30).unwrap();
-        let (done, (cancel, cancelled)) = (AtomicU64::new(0), oneshot::channel());
+        let (done, (cancel, cancelled)) = (Progress::default(), oneshot::channel());
         let stop = async {
-            while done.load(Ordering::Relaxed) == 0 {
+            while done.done.load(Ordering::Relaxed) == 0 {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
             drop(cancel);
@@ -935,18 +1226,100 @@ mod tests {
         let to = folder.path("to");
         let (sent, ()) = tokio::join!(upload(&dir, &machine, &large, &to, &done, cancelled), stop);
         assert!(sent.is_err());
-        let (done, (cancel, cancelled)) = (AtomicU64::new(0), oneshot::channel());
+        let (done, (cancel, cancelled)) = (Progress::default(), oneshot::channel());
         let stop = async {
-            while done.load(Ordering::Relaxed) == 0 {
+            while done.done.load(Ordering::Relaxed) == 0 {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
             drop(cancel);
         };
-        let (path, copy) = (folder.path("large.bin"), folder.0.join("to/large.bin"));
-        let (received, ()) = tokio::join!(download(&dir, &machine, &path, &copy, &done, cancelled), stop);
+        let listing = list(&dir, &machine, &folder.path(""), 0).await.unwrap();
+        let mut entries = listing.entries.iter();
+        let large = entries.find(|entry| entry.name == "large.bin").unwrap();
+        let copy = folder.0.join("to/large.bin");
+        let (received, ()) = tokio::join!(download(&dir, &machine, large, &copy, &done, cancelled), stop);
         assert!(received.is_err());
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert_eq!(folder.names("to"), ["data (2).bin", "data.bin"]);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a running daemon"]
+    async fn folders_go_whole_every_way() {
+        let (dir, machine) = this_machine();
+        let folder = Folder::new("folders");
+        // More than are made at a time, with large files between small ones, for each has a stream.
+        std::fs::create_dir_all(folder.path("from/deep/er")).unwrap();
+        std::fs::create_dir_all(folder.path("from/empty")).unwrap();
+        std::fs::create_dir(folder.path("to")).unwrap();
+        for n in 0..INIT_AT_ONCE + 5 {
+            std::fs::write(folder.path(&format!("from/{n}")), format!("{n}")).unwrap();
+        }
+        let large: Vec<u8> = (0..CHUNK * 3 + 7).map(|n| (n % 251) as u8).collect();
+        for name in ["from/100.bin", "from/deep/large.bin"] {
+            std::fs::write(folder.path(name), &large).unwrap();
+        }
+        std::fs::write(folder.path("from/deep/er/run.sh"), "run").unwrap();
+        std::fs::set_permissions(folder.path("from/deep/er/run.sh"), PermissionsExt::from_mode(0o4755)).unwrap();
+        std::fs::write(folder.path("from/nothing"), "").unwrap();
+        // Links aren't followed: this one leads back.
+        std::os::unix::fs::symlink("..", folder.path("from/deep/back")).unwrap();
+
+        let same = |copy: &str| {
+            let compared = std::process::Command::new("diff")
+                .args(["-r", "--no-dereference", "--exclude=back"])
+                .args([folder.path("from"), folder.path(copy)])
+                .output()
+                .unwrap();
+            assert!(
+                compared.status.success(),
+                "{}",
+                String::from_utf8_lossy(&compared.stdout)
+            );
+            let script = std::fs::metadata(folder.0.join(copy).join("deep/er/run.sh")).unwrap();
+            assert_eq!(script.permissions().mode() & 0o700, 0o700);
+            assert!(!folder.0.join(copy).join("deep/back").exists());
+        };
+        let listing = list(&dir, &machine, &folder.path(""), 0).await.unwrap();
+        let entry = listing.entries.iter().find(|entry| entry.name == "from").unwrap();
+        let (to, local) = (folder.path("to"), folder.0.join("from"));
+
+        let (progress, (_cancel, cancelled)) = (Progress::default(), oneshot::channel());
+        upload(&dir, &machine, &local, &to, &progress, cancelled).await.unwrap();
+        same("to/from");
+        assert_eq!(progress.done.into_inner(), progress.total.into_inner());
+        assert_eq!(progress.left_out.into_inner(), 1);
+
+        let (progress, (_cancel, cancelled)) = (Progress::default(), oneshot::channel());
+        let down = folder.0.join("to/down");
+        download(&dir, &machine, entry, &down, &progress, cancelled)
+            .await
+            .unwrap();
+        same("to/down");
+        // A folder that's there isn't replaced.
+        let (progress, (_cancel, cancelled)) = (Progress::default(), oneshot::channel());
+        let again = download(&dir, &machine, entry, &down, &progress, cancelled).await;
+        assert!(again.is_err());
+        same("to/down");
+        assert_eq!(folder.names("to"), ["down", "from"]);
+
+        // Cancelled under way, nothing is left, but the folder it's from.
+        std::fs::File::create(folder.path("from/large"))
+            .unwrap()
+            .set_len(8 << 30)
+            .unwrap();
+        let (progress, (cancel, cancelled)) = (Progress::default(), oneshot::channel());
+        let stop = async {
+            while progress.done.load(Ordering::Relaxed) == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            drop(cancel);
+        };
+        let (sent, ()) = tokio::join!(upload(&dir, &machine, &local, &to, &progress, cancelled), stop);
+        assert!(sent.is_err());
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(folder.names("to"), ["down", "from"]);
+        assert!(folder.0.join("from/nothing").exists());
     }
 
     #[tokio::test]
