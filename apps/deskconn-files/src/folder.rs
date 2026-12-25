@@ -714,7 +714,7 @@ impl FolderView {
     }
 
     fn download(&mut self, _: &Download, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(entry) = self.selected_entry().filter(|entry| !entry.is_dir) {
+        if let Some(entry) = self.selected_entry() {
             cx.emit(FolderEvent::Download(entry));
         }
     }
@@ -1107,9 +1107,7 @@ impl FolderView {
             } else if is_image(&entry) || kind::media_type(&entry.name).is_some() {
                 actions.push(("icons/eye.svg", "Open", Box::new(Open)));
             }
-            if !entry.is_dir {
-                actions.push(("icons/download.svg", "Download…", Box::new(Download)));
-            }
+            actions.push(("icons/download.svg", "Download…", Box::new(Download)));
             actions.push(("icons/clipboard.svg", "Copy", Box::new(Copy)));
             actions.push(("icons/scissors.svg", "Cut", Box::new(Cut)));
             actions.push(("icons/pencil.svg", "Rename…", Box::new(Rename)));
