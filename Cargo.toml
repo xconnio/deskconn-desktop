@@ -20,6 +20,7 @@ deskconn-terminal = { path = "apps/deskconn-terminal" }
 deskconn-ui = { path = "crates/deskconn-ui" }
 base64 = "0.22"
 dirs = "6"
+fuser = "0.23"
 futures = "0.3"
 ghostty-vt = "0.9.0"
 gpui = { git = "https://github.com/zed-industries/gpui", rev = "fbc06dc61fecd702d2436934cced07435bfda64b" }

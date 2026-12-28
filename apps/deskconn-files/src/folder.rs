@@ -15,14 +15,16 @@ use deskconn_ui::theme;
 use deskconn_ui::widgets::{button, is_secondary, shortcut_label, tooltip};
 use deskconn_ui::zoom::rems_from_px;
 use gpui::{
-    Action, AnyElement, App, ClickEvent, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, Image,
-    ImageFormat, KeyDownEvent, MouseButton, MouseDownEvent, ObjectFit, PathPromptOptions, Pixels, Point, RenderImage,
-    ScrollStrategy, SharedString, Size, StyleRefinement, UniformListScrollHandle, Window, actions, anchored,
-    container_query, deferred, div, img, prelude::*, px, svg, uniform_list,
+    Action, AnyElement, App, ClickEvent, Context, Entity, EventEmitter, ExternalDragPayload, ExternalPaths,
+    FileDragPaths, FocusHandle, Focusable, Image, ImageFormat, KeyDownEvent, MouseButton, MouseDownEvent, ObjectFit,
+    PathPromptOptions, Pixels, Point, RenderImage, ScrollStrategy, SharedString, Size, StyleRefinement,
+    UniformListScrollHandle, Window, actions, anchored, container_query, deferred, div, img, prelude::*, px, svg,
+    uniform_list,
 };
 
 use crate::dialog::{DialogEvent, NameDialog};
 use crate::kind;
+use crate::offer::{self, Copying, Offering};
 use crate::play;
 use crate::preview::{Preview, PreviewEvent};
 use crate::source::{self, Entry, Listing};
@@ -85,6 +87,10 @@ pub enum FolderEvent {
     Upload(Vec<PathBuf>, String),
     /// Copies an entry of another machine to the folder at a path.
     CopyFrom(Dragged, String),
+    /// Fetches an entry dragged out of the window to where it's offered.
+    FetchOffer(Entry, PathBuf),
+    /// Shows how the copy goes that another app makes of an entry, once it's dropped there.
+    FollowOffer(Entry, Arc<Copying>),
     Download(Entry),
 }
 
@@ -770,6 +776,7 @@ impl FolderView {
                 files_view.update(cx, |this, cx| this.dropped(dropped, files_path.clone(), is_link, cx));
             })
             .on_drop(move |dragged: &Dragged, _, cx| {
+                offer::withdraw(&dragged.machine, &dragged.entry);
                 let dropped = Dropped::Entry(Box::new(dragged.clone()));
                 view.update(cx, |this, cx| this.dropped(dropped, path.clone(), is_link, cx));
             })
@@ -800,13 +807,27 @@ impl FolderView {
             return;
         }
         match dropped {
-            Dropped::Files(files) => cx.emit(FolderEvent::Upload(files, path)),
-            Dropped::Entry(dragged) => self.receive(*dragged, path, cx),
+            Dropped::Files(mut files) => {
+                // Those of another DeskConn window are copied from their machines, never moved, as
+                // files from any other app are.
+                files.retain(|file| match offer::take(&self.dir, file) {
+                    Some((machine, entry)) => {
+                        self.receive(Dragged { machine, entry }, path.clone(), false, cx);
+                        false
+                    }
+                    None => true,
+                });
+                if !files.is_empty() {
+                    cx.emit(FolderEvent::Upload(files, path));
+                }
+            }
+            Dropped::Entry(dragged) => self.receive(*dragged, path, true, cx),
         }
     }
 
-    /// Copies what was dragged to the folder at path, or moves it there if it's of this machine.
-    fn receive(&mut self, dragged: Dragged, path: String, cx: &mut Context<Self>) {
+    /// Copies what was dragged to the folder at path, or moves it there if it's of this machine and
+    /// to be moved.
+    fn receive(&mut self, dragged: Dragged, path: String, moved: bool, cx: &mut Context<Self>) {
         if dragged.machine.realm != self.machine.realm {
             cx.emit(FolderEvent::CopyFrom(dragged, path));
             return;
@@ -815,10 +836,35 @@ impl FolderView {
         folders.extend(source::parent_of(&dragged.entry.path));
         let (dir, machine) = (self.dir.clone(), self.machine.clone());
         self.work(
-            async move { source::put(&dir, &machine, &dragged.entry, &path, true).await },
+            async move { source::put(&dir, &machine, &dragged.entry, &path, moved).await },
             folders,
             cx,
         );
+    }
+
+    /// The file to give other apps, and other DeskConn windows, for entry as it's dragged out of the
+    /// window.
+    fn drag_out(&mut self, entry: &Entry, cx: &mut Context<Self>) -> Option<ExternalDragPayload> {
+        let file = if self.machine.local {
+            (PathBuf::from(&entry.path), entry.is_dir)
+        } else {
+            match offer::offer(&self.dir, &self.machine, entry) {
+                Ok((path, offering)) => {
+                    match offering {
+                        Offering::Served(copying) => cx.emit(FolderEvent::FollowOffer(entry.clone(), copying)),
+                        Offering::ToFetch => cx.emit(FolderEvent::FetchOffer(entry.clone(), path.clone())),
+                        Offering::Fetched => {}
+                    }
+                    (path, entry.is_dir)
+                }
+                Err(err) => {
+                    self.error = Some(format!("Couldn't drag {} out: {err:#}", entry.name).into());
+                    cx.notify();
+                    return None;
+                }
+            }
+        };
+        Some(ExternalDragPayload::Files(FileDragPaths::new([file])))
     }
 
     fn upload(&mut self, _: &Upload, _: &mut Window, cx: &mut Context<Self>) {
@@ -1044,6 +1090,7 @@ impl FolderView {
             machine: self.machine.clone(),
             entry: entry.clone(),
         };
+        let view = cx.entity();
         div()
             .id(("files-tile", at))
             .flex_1()
@@ -1076,6 +1123,9 @@ impl FolderView {
             .on_drag(dragged, |dragged, offset, _, cx| {
                 let entry = dragged.entry.clone();
                 cx.new(|_| DragLabel { entry, offset })
+            })
+            .external_drag_payload(move |dragged: &Dragged, _, cx| {
+                view.update(cx, |this, cx| this.drag_out(&dragged.entry, cx))
             })
             // What's dropped on a folder is for it, and not for the one shown, behind it.
             .when(entry.is_dir || entry.is_symlink, |tile| {

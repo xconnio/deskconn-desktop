@@ -7,6 +7,9 @@ mod app;
 mod dialog;
 mod folder;
 mod kind;
+#[cfg(target_os = "linux")]
+mod mount;
+mod offer;
 mod play;
 mod preview;
 mod source;

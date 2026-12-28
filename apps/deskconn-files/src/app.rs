@@ -22,6 +22,7 @@ use gpui::{
 use tokio::sync::{Semaphore, oneshot};
 
 use crate::folder::{Clipboard, Dragged, FolderEvent, FolderView, size_label};
+use crate::offer::{self, Copying};
 use crate::source::{self, Entry, Progress};
 
 actions!(files_app, [NewTab, CloseTab, NextTab, PreviousTab]);
@@ -51,6 +52,8 @@ struct Transfer {
     /// Cancels it as it's dropped.
     cancel: Option<oneshot::Sender<()>>,
     task: Option<tokio::task::JoinHandle<()>>,
+    /// Where it's fetched to, to be dropped in another app from there.
+    offer: Option<PathBuf>,
 }
 
 pub struct FilesApp {
@@ -140,6 +143,10 @@ impl FilesApp {
                 }
                 FolderEvent::CopyFrom(dragged, folder) => {
                     this.copy_across(dragged.clone(), machine, folder.clone(), cx)
+                }
+                FolderEvent::FetchOffer(entry, path) => this.fetch_offer(machine, entry.clone(), path.clone(), cx),
+                FolderEvent::FollowOffer(entry, copying) => {
+                    this.follow_offer(machine, entry.clone(), copying.clone(), cx)
                 }
                 FolderEvent::Download(entry) => this.ask_to_download(machine, entry.clone(), cx),
             }
@@ -264,6 +271,52 @@ impl FilesApp {
         );
     }
 
+    /// Fetches a file dragged out of the window to local, for the app it's dropped on.
+    fn fetch_offer(&mut self, machine: Machine, entry: Entry, local: PathBuf, cx: &mut Context<Self>) {
+        let mut transfers = self.transfers.iter();
+        if transfers.any(|other| other.offer.as_ref() == Some(&local) && matches!(other.state, State::Running)) {
+            return;
+        }
+        let label = format!("{} from {}, to drag out", entry.name, machine.label());
+        let total = Ok(listed_size(&entry));
+        let (dir, offer) = (self.dir.clone(), local.clone());
+        self.transfer(
+            label,
+            total,
+            None,
+            |progress, cancelled| async move {
+                offer::fetch(&dir, &machine, &entry, &local, &progress, cancelled).await
+            },
+            cx,
+        );
+        if let Some(transfer) = self.transfers.last_mut() {
+            transfer.offer = Some(offer);
+        }
+    }
+
+    /// Shows the copy that another app makes of entry, from when it's dropped there.
+    fn follow_offer(&mut self, machine: Machine, entry: Entry, copying: Arc<Copying>, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            copying.started().await;
+            this.update(cx, |this, cx| {
+                let label = format!("{} from {}", entry.name, machine.label());
+                let progress = copying.progress.clone();
+                let total = Ok(progress.total.load(Ordering::Relaxed));
+                // It goes on already, whatever else does.
+                this.show(
+                    label,
+                    total,
+                    None,
+                    progress,
+                    |cancelled| async move { copying.follow(cancelled).await },
+                    cx,
+                );
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Asks where to download entry to, and does.
     fn ask_to_download(&mut self, machine: Machine, entry: Entry, cx: &mut Context<Self>) {
         let downloads = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_default();
@@ -293,14 +346,33 @@ impl FilesApp {
         .detach();
     }
 
-    /// Runs a transfer of total bytes, or shows why it can't be. changed is the machine's realm
-    /// and the folder it changes, if it does.
+    /// Runs a transfer of total bytes once there aren't too many others, as show does.
     fn transfer<F: Future<Output = Result<()>> + Send + 'static>(
         &mut self,
         label: String,
         total: Result<u64, String>,
         changed: Option<(String, String)>,
-        run: impl FnOnce(Arc<Progress>, oneshot::Receiver<()>) -> F,
+        run: impl FnOnce(Arc<Progress>, oneshot::Receiver<()>) -> F + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let (progress, permits) = (Arc::new(Progress::default()), self.permits.clone());
+        let told = progress.clone();
+        let run = |cancelled| async move {
+            let _permit = permits.acquire().await;
+            run(told, cancelled).await
+        };
+        self.show(label, total, changed, progress, run, cx);
+    }
+
+    /// Shows how run goes, a transfer of total bytes, or why it can't be. changed is the machine's
+    /// realm and the folder it changes, if it does.
+    fn show<F: Future<Output = Result<()>> + Send + 'static>(
+        &mut self,
+        label: String,
+        total: Result<u64, String>,
+        changed: Option<(String, String)>,
+        progress: Arc<Progress>,
+        run: impl FnOnce(oneshot::Receiver<()>) -> F,
         cx: &mut Context<Self>,
     ) {
         // Those that are over have been seen by now.
@@ -308,7 +380,6 @@ impl FilesApp {
             .retain(|transfer| matches!(transfer.state, State::Running | State::Failed(_)));
         let id = self.next_transfer;
         self.next_transfer += 1;
-        let progress = Arc::new(Progress::default());
         let mut transfer = Transfer {
             id,
             label: label.into(),
@@ -316,6 +387,7 @@ impl FilesApp {
             state: State::Running,
             cancel: None,
             task: None,
+            offer: None,
         };
         match total {
             Err(why) => transfer.state = State::Failed(why),
@@ -323,10 +395,9 @@ impl FilesApp {
                 let (cancel, cancelled) = oneshot::channel();
                 let (finish, finished) = oneshot::channel();
                 progress.total.store(total, Ordering::Relaxed);
-                let (running, permits) = (run(progress, cancelled), self.permits.clone());
+                let running = run(cancelled);
                 transfer.cancel = Some(cancel);
                 transfer.task = Some(daemon::runtime().spawn(async move {
-                    let _permit = permits.acquire().await;
                     let _ = finish.send(running.await);
                 }));
                 cx.spawn(async move |this, cx| {
@@ -359,9 +430,14 @@ impl FilesApp {
         // One that got through as it was cancelled is there all the same.
         transfer.state = match result {
             Ok(()) => State::Done,
-            Err(_) if transfer.cancel.is_none() => State::Cancelled,
+            Err(err) if transfer.cancel.is_none() || err.is::<offer::Stopped>() => State::Cancelled,
             Err(err) => State::Failed(err.to_string()),
         };
+        // Another DeskConn window took it, and copies it itself.
+        let is_gone = transfer.offer.as_ref().is_some_and(|offer| !offer.exists());
+        if is_gone && matches!(transfer.state, State::Done) {
+            self.transfers.retain(|transfer| transfer.id != id);
+        }
     }
 
     fn is_transferring(&self) -> bool {
@@ -402,7 +478,10 @@ impl FilesApp {
         let tasks: Vec<_> = self.transfers.drain(..).filter_map(|transfer| transfer.task).collect();
         // The app may be about to exit, so wait here.
         daemon::runtime().block_on(async {
-            let _ = tokio::time::timeout(QUIT_TIMEOUT, futures::future::join_all(tasks)).await;
+            // It waits for the apps that read what was offered to let go, which cancelling tells them to.
+            let stopped = tokio::task::spawn_blocking(offer::stop);
+            let all = futures::future::join(futures::future::join_all(tasks), stopped);
+            let _ = tokio::time::timeout(QUIT_TIMEOUT, all).await;
         });
     }
 
@@ -640,6 +719,7 @@ impl FilesApp {
                 format!("{} of {}", size_label(done), size_label(total)).into(),
                 theme::muted(),
             ),
+            State::Done if transfer.offer.is_some() && left_out == 0 => ("Ready to drag out".into(), theme::accent()),
             State::Done if left_out > 0 => (
                 format!("Done, but for {left_out} links or special files, which aren't copied").into(),
                 theme::error(),

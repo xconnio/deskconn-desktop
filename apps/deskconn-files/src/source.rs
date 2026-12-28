@@ -17,7 +17,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use deskconn_daemon::{BoxStream, Daemon, Machine};
 use deskconn_terminal::{Keys, exchange_keys, read_frame, write_frame};
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::json;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::oneshot;
@@ -55,7 +55,7 @@ const FILE_INIT: &str = "com.deskconn.file.stream.init";
 const FILE_WRITE: &str = "com.deskconn.file.stream.write";
 
 /// What's in a folder, as the machine lists it.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Entry {
     pub name: String,
     pub path: String,
@@ -76,10 +76,10 @@ pub struct Entry {
     pub item_count: Option<usize>,
     /// Its mode as Go writes it: its permissions, after letters for the rest, as "urwxr-xr-x".
     #[serde(default)]
-    mode: String,
+    pub mode: String,
     /// "file", "directory", "symlink" or "other".
     #[serde(default, rename = "type")]
-    kind: String,
+    pub kind: String,
 }
 
 /// How far a transfer is.
@@ -93,22 +93,22 @@ pub struct Progress {
 }
 
 /// A file to be sent, or a folder and all that's in it.
-struct Tree {
+pub struct Tree {
     /// The file, or the folder, and then what's in it, each folder before what's in that.
-    items: Vec<Item>,
+    pub items: Vec<Item>,
     /// How many links, and other things that aren't files, there are, which aren't sent: links in a
     /// folder may lead anywhere, even back to it.
     left_out: usize,
 }
 
-struct Item {
+pub struct Item {
     /// Its path from the one sent, which has none: "/src/main.rs".
-    rel: String,
+    pub rel: String,
     /// Where it is.
-    path: PathBuf,
-    size: u64,
-    mode: u32,
-    is_dir: bool,
+    pub path: PathBuf,
+    pub size: u64,
+    pub mode: u32,
+    pub is_dir: bool,
 }
 
 impl Tree {
@@ -116,11 +116,11 @@ impl Tree {
         self.items.first().is_some_and(|item| item.is_dir)
     }
 
-    fn files(&self) -> impl Iterator<Item = &Item> {
+    pub fn files(&self) -> impl Iterator<Item = &Item> {
         self.items.iter().filter(|item| !item.is_dir)
     }
 
-    fn tell(&self, progress: &Progress) {
+    pub fn tell(&self, progress: &Progress) {
         let total = self.files().map(|file| file.size).sum();
         progress.total.store(total, Ordering::Relaxed);
         progress.left_out.store(self.left_out, Ordering::Relaxed);
@@ -401,7 +401,7 @@ fn local_tree(path: &Path) -> Result<Tree> {
 
 /// The file or folder of entry on machine, or the one it leads to, as it is now: it may have changed
 /// since it was listed.
-async fn machine_tree(dir: &Path, machine: &Machine, entry: &Entry) -> Result<Tree> {
+pub async fn machine_tree(dir: &Path, machine: &Machine, entry: &Entry) -> Result<Tree> {
     let daemon = Daemon::connect(dir).await?;
     let top = follow(&daemon, machine, &entry.path, 1).await?;
     if !top.is_dir && top.kind != "file" {
@@ -696,7 +696,7 @@ pub struct FileReader {
 }
 
 impl FileReader {
-    fn new(dir: &Path, machine: &Machine, path: String) -> Self {
+    pub fn new(dir: &Path, machine: &Machine, path: String) -> Self {
         Self {
             dir: dir.to_owned(),
             machine: machine.clone(),
@@ -721,7 +721,7 @@ impl FileReader {
     }
 
     /// Writes a range of the bytes of the file at path to out, as they come.
-    async fn read_path(
+    pub async fn read_path(
         self: &Arc<Self>,
         path: &str,
         range: Range<u64>,
@@ -987,7 +987,7 @@ pub fn stem_length(name: &str, is_dir: bool) -> usize {
 }
 
 /// Refuses a name that'd lead out of the folder it's for. sibling is a path on the machine.
-fn check_name(sibling: &str, name: &str) -> Result<()> {
+pub fn check_name(sibling: &str, name: &str) -> Result<()> {
     if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains(separator(sibling)) {
         bail!("that isn't a name for a file or folder");
     }
@@ -1059,7 +1059,7 @@ fn plain(message: &str) -> &str {
     }
 }
 
-fn is_missing(message: &str) -> bool {
+pub fn is_missing(message: &str) -> bool {
     // As Unix says it, and Windows.
     message.contains("no such file or directory") || message.contains("cannot find the")
 }
@@ -1091,7 +1091,7 @@ fn tidy(err: anyhow::Error, machine: &Machine, doing: &str) -> anyhow::Error {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use deskconn_daemon::{config_dir, machines};
 
@@ -1180,23 +1180,23 @@ mod tests {
         assert_eq!(blocks_ahead(BLOCKS_AHEAD, ms(1), ms(1)), BLOCKS_AHEAD);
     }
 
-    fn this_machine() -> (std::path::PathBuf, Machine) {
+    pub fn this_machine() -> (std::path::PathBuf, Machine) {
         let dir = config_dir().unwrap();
         let machine = machines(&dir).unwrap().remove(0);
         (dir, machine)
     }
 
     /// A folder of its own, removed after.
-    struct Folder(std::path::PathBuf);
+    pub struct Folder(pub std::path::PathBuf);
 
     impl Folder {
-        fn new(name: &str) -> Self {
+        pub fn new(name: &str) -> Self {
             let path = std::env::temp_dir().join(format!("deskconn-files-{name}-{}", std::process::id()));
             std::fs::create_dir_all(&path).unwrap();
             Self(path.canonicalize().unwrap())
         }
 
-        fn path(&self, name: &str) -> String {
+        pub fn path(&self, name: &str) -> String {
             self.0.join(name).to_str().unwrap().to_owned()
         }
 
