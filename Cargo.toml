@@ -35,8 +35,8 @@ syntect = { version = "5.3", default-features = false }
 tokio = { version = "1", features = ["fs", "io-util", "net", "rt-multi-thread", "sync", "time", "macros"] }
 two-face = { version = "0.5", default-features = false, features = ["syntect-default-fancy"] }
 unicode-segmentation = "1"
-xconn = { version = "0.10.0", default-features = false, features = ["yamux", "rpc-streams"] }
-xconn-crypto = "0.10.0"
+xconn = { version = "0.13.0", default-features = false, features = ["yamux", "rpc-streams"] }
+xconn-crypto = "0.13.0"
 zeroize = "1"
 
 # Smaller and a little faster, for slower builds.
