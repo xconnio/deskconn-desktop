@@ -3,8 +3,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, Context, MouseButton, MouseDownEvent, Pixels, Rems, SharedString, TextRun, Window, div, font, prelude::*, px,
-    svg,
+    Action, App, Context, MouseButton, MouseDownEvent, Pixels, Rems, SharedString, TextRun, Window, div, font,
+    prelude::*, px, svg,
 };
 
 use crate::theme;
@@ -153,6 +153,13 @@ pub fn button(id: impl Into<gpui::ElementId>, icon: &'static str) -> gpui::State
 pub fn is_secondary(event: &MouseDownEvent) -> bool {
     event.button == MouseButton::Right
         || cfg!(target_os = "macos") && event.button == MouseButton::Left && event.modifiers.control
+}
+
+/// The keys an action is bound to, as a menu shows them.
+pub fn action_label(action: &dyn Action, window: &Window) -> Option<String> {
+    let binding = window.highest_precedence_binding_for_action(action)?;
+    let keys: Vec<_> = binding.keystrokes().iter().map(shortcut_label).collect();
+    Some(keys.join(" "))
 }
 
 /// How a menu shows a keystroke: "Ctrl+Shift+C", or "⇧⌘C" on macOS.

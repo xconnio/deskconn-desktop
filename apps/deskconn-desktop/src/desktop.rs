@@ -4,19 +4,20 @@
 use crate::account::{AccountEvent, AccountView};
 use crate::management::{ManagementApp, ManagementEvent};
 use crate::state::State;
+use deskconn_editor::EditorApp;
 use deskconn_files::FilesApp;
 use deskconn_review::ReviewApp;
 use deskconn_terminal::{Dismissed, OpenSettings, SettingsView, TerminalApp};
 use deskconn_ui::Quit;
 use deskconn_ui::confirm::{check_on_close, close_window};
 use deskconn_ui::theme;
-use deskconn_ui::widgets::{is_secondary, shortcut_label, tooltip};
+use deskconn_ui::widgets::{action_label, is_secondary, tooltip};
 use deskconn_ui::window::{self, Corners, Side, TITLE_BAR_HEIGHT, WindowDrag, window_controls};
 use deskconn_ui::zoom::{self, rems_from_px, to_pixels};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Action, AnyElement, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent, MouseButton,
+    AnyElement, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent, MouseButton,
     MouseDownEvent, Pixels, Point, SharedString, Stateful, Window, actions, anchored, deferred, div, prelude::*, px,
     svg,
 };
@@ -54,18 +55,26 @@ const TRAFFIC_LIGHTS_WIDTH: gpui::Pixels = px(80.);
 enum AppKind {
     Terminal,
     Review,
+    Editor,
     Files,
     Management,
 }
 
 impl AppKind {
-    const ALL: [Self; 4] = [Self::Terminal, Self::Review, Self::Files, Self::Management];
+    const ALL: [Self; 5] = [
+        Self::Terminal,
+        Self::Review,
+        Self::Editor,
+        Self::Files,
+        Self::Management,
+    ];
 
     /// How it's saved, to be shown again on the next run.
     fn id(self) -> &'static str {
         match self {
             Self::Terminal => "terminal",
             Self::Review => "review",
+            Self::Editor => "editor",
             Self::Files => "files",
             Self::Management => "management",
         }
@@ -79,6 +88,7 @@ impl AppKind {
         match self {
             Self::Terminal => TerminalApp::NAME,
             Self::Review => ReviewApp::NAME,
+            Self::Editor => EditorApp::NAME,
             Self::Files => FilesApp::NAME,
             Self::Management => ManagementApp::NAME,
         }
@@ -88,6 +98,7 @@ impl AppKind {
         match self {
             Self::Terminal => "icons/terminal.svg",
             Self::Review => "icons/review.svg",
+            Self::Editor => "icons/file-code.svg",
             Self::Files => "icons/folder.svg",
             Self::Management => "icons/machines.svg",
         }
@@ -101,6 +112,7 @@ pub struct Desktop {
     /// what's open in it stays.
     terminal: Option<Entity<TerminalApp>>,
     review: Option<Entity<ReviewApp>>,
+    editor: Option<Entity<EditorApp>>,
     files: Option<Entity<FilesApp>>,
     management: Option<Entity<ManagementApp>>,
     /// The settings screen, while it's open.
@@ -132,7 +144,8 @@ impl Desktop {
         cx.observe_button_layout_changed(window, |_, _, cx| cx.notify())
             .detach();
         let this = cx.weak_entity();
-        check_on_close(window, cx, move |cx| {
+        let editor = this.clone();
+        let running = move |cx: &gpui::App| {
             this.read_with(cx, |this, cx| {
                 let terminal = this.terminal.iter().flat_map(|app| app.read(cx).check_running(cx));
                 let review = this.review.iter().flat_map(|app| app.read(cx).check_running(cx));
@@ -140,6 +153,10 @@ impl Desktop {
                 terminal.chain(review).chain(files).collect()
             })
             .unwrap_or_default()
+        };
+        check_on_close(window, cx, running, move |cx| {
+            let unsaved = editor.read_with(cx, |this, cx| this.editor.as_ref().map(|app| app.read(cx).unsaved(cx)));
+            unsaved.ok().flatten().unwrap_or(0)
         });
         let state = State::load();
         let account = cx.new(|cx| AccountView::new(window, cx));
@@ -169,6 +186,7 @@ impl Desktop {
             selected: AppKind::Terminal,
             terminal: None,
             review: None,
+            editor: None,
             files: None,
             management: None,
             settings: None,
@@ -192,6 +210,9 @@ impl Desktop {
     /// Has the apps list the machines again, as others are saved now.
     fn reload_machines(&self, cx: &mut Context<Self>) {
         if let Some(app) = &self.terminal {
+            app.update(cx, |app, cx| app.reload_machines(cx));
+        }
+        if let Some(app) = &self.editor {
             app.update(cx, |app, cx| app.reload_machines(cx));
         }
         if let Some(app) = &self.files {
@@ -221,6 +242,15 @@ impl Desktop {
                 let app = self.review.get_or_insert_with(|| {
                     let app = cx.new(|cx| ReviewApp::new(window, cx));
                     // Its machine and path are drawn here, in the title bar.
+                    cx.observe(&app, |_, _, cx| cx.notify()).detach();
+                    app
+                });
+                app.update(cx, |app, cx| app.focus(window, cx));
+            }
+            AppKind::Editor => {
+                let app = self.editor.get_or_insert_with(|| {
+                    let app = cx.new(|cx| EditorApp::new(window, cx));
+                    // Its machine and buttons are drawn here, in the title bar.
                     cx.observe(&app, |_, _, cx| cx.notify()).detach();
                     app
                 });
@@ -265,6 +295,9 @@ impl Desktop {
             app.update(cx, |app, cx| app.close_popups(cx));
         }
         if let Some(app) = &self.review {
+            app.update(cx, |app, cx| app.close_popups(cx));
+        }
+        if let Some(app) = &self.editor {
             app.update(cx, |app, cx| app.close_popups(cx));
         }
         if let Some(app) = &self.files {
@@ -364,7 +397,7 @@ impl Desktop {
     /// sidebar, and of the title bar with the sidebar hidden.
     fn sidebar_toggle(&self, logo: bool, window: &Window, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
         let label = if self.hidden {
-            match shortcut(&ToggleSidebar, window) {
+            match action_label(&ToggleSidebar, window) {
                 Some(keys) => format!("Show Sidebar ({keys})"),
                 None => "Show Sidebar".to_owned(),
             }
@@ -496,12 +529,12 @@ impl Desktop {
                         })),
                     )
                     .child(
-                        item("sidebar-hide", "Hide Sidebar", shortcut(&ToggleSidebar, window)).on_click(cx.listener(
-                            |this, _, window, cx| {
+                        item("sidebar-hide", "Hide Sidebar", action_label(&ToggleSidebar, window)).on_click(
+                            cx.listener(|this, _, window, cx| {
                                 this.toggle_sidebar(&ToggleSidebar, window, cx);
                                 this.close_sidebar_menu(window, cx);
-                            },
-                        )),
+                            }),
+                        ),
                     ),
             ),
         )
@@ -690,6 +723,10 @@ impl Desktop {
                 let app = self.review.as_ref()?;
                 Some(app.update(cx, |app, cx| app.title_row(window, cx)))
             }
+            AppKind::Editor => {
+                let app = self.editor.as_ref()?;
+                Some(app.update(cx, |app, cx| app.title_row(window, cx)))
+            }
             AppKind::Files => {
                 let app = self.files.as_ref()?;
                 Some(app.update(cx, |app, cx| app.title_row(window, cx)))
@@ -706,6 +743,7 @@ impl Desktop {
         match self.selected {
             AppKind::Terminal => self.terminal.clone().map(IntoElement::into_any_element),
             AppKind::Review => self.review.clone().map(IntoElement::into_any_element),
+            AppKind::Editor => self.editor.clone().map(IntoElement::into_any_element),
             AppKind::Files => self.files.clone().map(IntoElement::into_any_element),
             AppKind::Management => self.management.clone().map(IntoElement::into_any_element),
         }
@@ -849,11 +887,4 @@ fn over_app(screen: impl IntoElement, window: &Window) -> impl IntoElement {
         .justify_center()
         .px_4()
         .child(screen)
-}
-
-/// The keys an action is bound to, as a menu shows them.
-fn shortcut(action: &dyn Action, window: &Window) -> Option<String> {
-    let binding = window.highest_precedence_binding_for_action(action)?;
-    let keys: Vec<_> = binding.keystrokes().iter().map(shortcut_label).collect();
-    Some(keys.join(" "))
 }

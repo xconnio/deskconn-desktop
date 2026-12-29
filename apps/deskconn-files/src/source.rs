@@ -26,7 +26,7 @@ use tokio::sync::oneshot;
 /// most.
 const PAGE: usize = 500;
 /// How long a machine has to list a folder.
-const LIST_TIMEOUT: Duration = Duration::from_secs(30);
+pub const LIST_TIMEOUT: Duration = Duration::from_secs(30);
 /// How many links are followed to a folder, before they're taken to go in circles.
 const LINKS: usize = 16;
 /// How many names are tried for a copy, after its own.
@@ -134,6 +134,9 @@ pub struct Listing {
     pub path: String,
     #[serde(default, rename = "parent_path")]
     pub parent: String,
+    /// The user's home folder there.
+    #[serde(default, rename = "home_path")]
+    pub home: String,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub entries: Vec<Entry>,
     #[serde(default, rename = "next_cursor")]
@@ -196,6 +199,80 @@ async fn follow(daemon: &Daemon, machine: &Machine, path: &str, limit: usize) ->
     bail!("too many links")
 }
 
+/// What's at a path, or where a link there leads.
+#[derive(Clone, Debug)]
+pub struct Stat {
+    /// The path, rooted.
+    pub path: String,
+    /// Where the links there lead to; path without any.
+    pub target: String,
+    pub is_dir: bool,
+    /// Whether it's a file, rather than a device or the like.
+    pub is_file: bool,
+    pub size: u64,
+    pub mode: u32,
+}
+
+pub async fn stat(daemon: &Daemon, machine: &Machine, path: &str) -> Result<Stat> {
+    let there = async {
+        let first = browse(daemon, machine, &remote_path(path), "", 1).await?;
+        let path = first.path.clone();
+        let there = if first.link_target.is_empty() {
+            first
+        } else {
+            follow(daemon, machine, &path, 1).await?
+        };
+        Ok(Stat {
+            path,
+            is_dir: there.is_dir,
+            is_file: there.kind == "file",
+            size: there.size,
+            mode: permissions(&there.mode),
+            target: there.path,
+        })
+    };
+    in_time(there).await
+}
+
+/// Writes data to the file at path, a rooted one: a new file, or in place of what's there, if it may
+/// be replaced. It's there whole, or as it was.
+pub async fn write_file(dir: &Path, machine: &Machine, path: &str, data: &[u8], replace: bool) -> Result<()> {
+    let daemon = Daemon::connect(dir).await?;
+    let (path, mode) = match stat(&daemon, machine, path).await {
+        Ok(_) if !replace => bail!("there's already a {} there", name_of(path)),
+        Ok(there) if there.is_dir => bail!("it's a folder"),
+        Ok(there) => (there.target, there.mode),
+        Err(err) if is_missing(&err.to_string()) => (path.to_owned(), 0o644),
+        Err(err) => return Err(err),
+    };
+    let folder = parent_of(&path).context("that isn't a file's path")?;
+    check_name(&folder, name_of(&path))?;
+    let temporary = temporary_name();
+    let tree = Tree {
+        items: vec![Item {
+            rel: String::new(),
+            path: PathBuf::new(),
+            size: data.len() as u64,
+            mode,
+            is_dir: false,
+        }],
+        left_out: 0,
+    };
+    let progress = Progress::default();
+    let written = async {
+        send(dir, machine, &tree, data, &folder, &temporary, &progress).await?;
+        if !replace {
+            refuse_taken(&daemon, machine, &path).await?;
+        }
+        rename_to(&daemon, machine, &join(&folder, &temporary), &path).await
+    };
+    let written = unless_stalled(LIST_TIMEOUT, || progress.done.load(Ordering::Relaxed), written).await;
+    if written.is_err() {
+        let _ = in_time(remove(&daemon, machine, &join(&folder, &temporary))).await;
+    }
+    written
+}
+
 /// Lists more of the folder at path, from where its listing left off.
 pub async fn list_more(dir: &Path, machine: &Machine, path: &str, next: &str) -> Result<Listing> {
     let listed = async {
@@ -217,6 +294,30 @@ pub async fn thumbnails(dir: &Path, machine: &Machine, paths: &[String]) -> Resu
         decoded.collect()
     };
     in_time(made).await
+}
+
+/// Does work on a machine, for as long as it gets on: done, which says how far it has, isn't to stay
+/// the same for longer than stalled.
+pub async fn unless_stalled<T>(
+    stalled: Duration,
+    done: impl Fn() -> u64,
+    work: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    let stops = async {
+        let (mut before, mut since) = (done(), Instant::now());
+        while since.elapsed() < stalled {
+            tokio::time::sleep(stalled / 20).await;
+            let now = done();
+            if now != before {
+                (before, since) = (now, Instant::now());
+            }
+        }
+    };
+    tokio::select! {
+        biased;
+        worked = work => worked,
+        () = stops => bail!("the machine stopped answering"),
+    }
 }
 
 async fn in_time<T>(listing: impl Future<Output = Result<T>>) -> Result<T> {
@@ -932,7 +1033,7 @@ async fn remove(daemon: &Daemon, machine: &Machine, path: &str) -> Result<()> {
     Ok(())
 }
 
-async fn call(daemon: &Daemon, machine: &Machine, procedure: &str, request: serde_json::Value) -> Result<Vec<u8>> {
+pub async fn call(daemon: &Daemon, machine: &Machine, procedure: &str, request: serde_json::Value) -> Result<Vec<u8>> {
     daemon
         .call(&machine.realm, procedure, &serde_json::to_vec(&request)?)
         .await
@@ -1000,7 +1101,7 @@ fn separator(path: &str) -> char {
     if drive || path.starts_with("\\\\") { '\\' } else { '/' }
 }
 
-fn join(folder: &str, name: &str) -> String {
+pub fn join(folder: &str, name: &str) -> String {
     let separator = separator(folder);
     format!("{}{separator}{name}", folder.trim_end_matches(separator))
 }
@@ -1065,7 +1166,7 @@ pub fn is_missing(message: &str) -> bool {
 }
 
 /// Says what kept from doing something on machine, in plain words where it's known.
-fn tidy(err: anyhow::Error, machine: &Machine, doing: &str) -> anyhow::Error {
+pub fn tidy(err: anyhow::Error, machine: &Machine, doing: &str) -> anyhow::Error {
     let message = format!("{err:#}");
     let message = plain(&message);
     let machine = machine.label();
@@ -1094,6 +1195,23 @@ fn tidy(err: anyhow::Error, machine: &Machine, doing: &str) -> anyhow::Error {
 pub mod tests {
     use super::*;
     use deskconn_daemon::{config_dir, machines};
+
+    #[tokio::test]
+    async fn work_goes_on_until_it_stalls() {
+        let done = AtomicU64::new(0);
+        let work = async {
+            for _ in 0..6 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                done.fetch_add(1, Ordering::Relaxed);
+            }
+            Ok(())
+        };
+        let stalled = Duration::from_millis(200);
+        let worked = unless_stalled(stalled, || done.load(Ordering::Relaxed), work).await;
+        assert!(worked.is_ok());
+        let never = std::future::pending::<Result<()>>();
+        assert!(unless_stalled(stalled, || 0, never).await.is_err());
+    }
 
     #[test]
     fn paths_are_the_machines() {

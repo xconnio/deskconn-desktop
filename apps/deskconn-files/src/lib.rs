@@ -12,7 +12,7 @@ mod mount;
 mod offer;
 mod play;
 mod preview;
-mod source;
+pub mod source;
 
 use gpui::{App, KeyBinding};
 

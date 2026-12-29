@@ -1,8 +1,8 @@
 # DeskConn Desktop
 
 The DeskConn apps in one window: a sidebar lists them, and the one picked shows beside it, with
-its tabs in the title bar. They are [DeskConn Terminal](../deskconn-terminal), Review, Files and
-Management.
+its tabs in the title bar. They are [DeskConn Terminal](../deskconn-terminal), Review,
+[Editor](../deskconn-editor), Files and Management.
 
 Management lists the account's machines, with the deskconn version each runs, to update them and
 detach them. The local daemon does it, and a machine updates itself once told to, so both need a

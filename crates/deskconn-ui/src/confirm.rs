@@ -46,13 +46,26 @@ pub type RunningCheck = Pin<Box<dyn Future<Output = bool>>>;
 /// Finds the checks on the window's terminals.
 type FindChecks = dyn Fn(&App) -> Vec<RunningCheck>;
 
-struct WindowChecks(Box<FindChecks>);
+struct WindowChecks {
+    running: Box<FindChecks>,
+    /// Counts the files with changes that aren't saved.
+    unsaved: Box<dyn Fn(&App) -> usize>,
+}
 
 impl Global for WindowChecks {}
 
-/// Has the app's window, as it's closed, ask first if any of the checks finds something running.
-pub fn check_on_close(window: &Window, cx: &mut App, checks: impl Fn(&App) -> Vec<RunningCheck> + 'static) {
-    cx.set_global(WindowChecks(Box::new(checks)));
+/// Has the app's window, as it's closed, ask first if any of the checks finds something running, or
+/// there are files unsaved.
+pub fn check_on_close(
+    window: &Window,
+    cx: &mut App,
+    running: impl Fn(&App) -> Vec<RunningCheck> + 'static,
+    unsaved: impl Fn(&App) -> usize + 'static,
+) {
+    cx.set_global(WindowChecks {
+        running: Box::new(running),
+        unsaved: Box::new(unsaved),
+    });
     // Closed from outside it, as by the desktop.
     window.on_window_should_close(cx, |window, cx| {
         close_window(window, cx);
@@ -60,27 +73,46 @@ pub fn check_on_close(window: &Window, cx: &mut App, checks: impl Fn(&App) -> Ve
     });
 }
 
-/// Closes the window, asking first if something's running in it.
+/// Closes the window, asking first if something's running in it, or isn't saved.
 pub fn close_window(window: &mut Window, cx: &mut App) {
     window
         .spawn(cx, async move |cx| {
             // Not before: the window's view, which they read, may be what's closing it.
-            let checks = cx.update(|_, cx| cx.try_global::<WindowChecks>().map(|checks| (checks.0)(cx)));
+            let checks = cx.update(|_, cx| cx.try_global::<WindowChecks>().map(|checks| (checks.running)(cx)));
             let mut running = 0;
             for check in checks.ok().flatten().unwrap_or_default() {
                 running += usize::from(check.await);
             }
-            cx.update(|window, cx| ask_to_close_window(running, window, cx)).ok();
+            cx.update(|window, cx| {
+                let checks = cx.try_global::<WindowChecks>();
+                let unsaved = checks.map_or(0, |checks| (checks.unsaved)(cx));
+                ask_to_close_window(running, unsaved, window, cx)
+            })
+            .ok();
         })
         .detach();
 }
 
-fn ask_to_close_window(running: usize, window: &mut Window, cx: &mut App) {
-    let detail = match running {
-        0 => return window.remove_window(),
-        1 => "A command or a file transfer may still be running. Closing the window ends it.".to_owned(),
-        n => format!("{n} commands or file transfers may still be running. Closing the window ends them."),
+fn ask_to_close_window(running: usize, unsaved: usize, window: &mut Window, cx: &mut App) {
+    let running = match running {
+        0 => None,
+        1 => Some("A command or a file transfer may still be running. Closing the window ends it.".to_owned()),
+        n => Some(format!(
+            "{n} commands or file transfers may still be running. Closing the window ends them."
+        )),
     };
+    let unsaved = match unsaved {
+        0 => None,
+        1 => Some("A file has changes that aren't saved. Closing the window loses them.".to_owned()),
+        n => Some(format!(
+            "{n} files have changes that aren't saved. Closing the window loses them."
+        )),
+    };
+    let details: Vec<String> = unsaved.into_iter().chain(running).collect();
+    if details.is_empty() {
+        return window.remove_window();
+    }
+    let detail = details.join(" ");
     confirm_close("Close the window?", &detail, "Close Window", window, cx, |window, _| {
         window.remove_window()
     });
