@@ -30,11 +30,12 @@ impl Standalone {
         cx.observe_button_layout_changed(window, |_, _, cx| cx.notify())
             .detach();
         let terminal = app.downgrade();
-        check_on_close(window, cx, move |cx| {
+        let running = move |cx: &gpui::App| {
             terminal
                 .read_with(cx, |app, cx| app.check_running(cx))
                 .unwrap_or_default()
-        });
+        };
+        check_on_close(window, cx, running, |_| 0);
         Self {
             app,
             settings: None,

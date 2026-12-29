@@ -36,6 +36,10 @@ struct Colors {
     tab_active: u32,
     tab_hover: u32,
     border: u32,
+    /// A list of files beside a text, the edge between them, and a bar over the text.
+    sidebar: u32,
+    sidebar_edge: u32,
+    text_bar: u32,
     muted: u32,
     error: u32,
     /// What's picked out.
@@ -56,6 +60,9 @@ const DEFAULT: Colors = Colors {
     tab_active: 0x1e1e1e,
     tab_hover: 0x26262a,
     border: 0x2c2c30,
+    sidebar: 0x21211d,
+    sidebar_edge: 0x3e3d32,
+    text_bar: 0x272822,
     muted: 0x94a3b8,
     error: 0xf87171,
     accent: 0x60a5fa,
@@ -80,6 +87,9 @@ const UBUNTU: Colors = Colors {
     tab_active: 0x300a24,
     tab_hover: 0x3c1430,
     border: 0x4a1f3d,
+    sidebar: 0x2a0920,
+    sidebar_edge: 0x4a1f3d,
+    text_bar: 0x3c1430,
     muted: 0xb8a2b2,
     error: 0xf93632,
     accent: 0xe95420,
@@ -138,6 +148,21 @@ pub fn tab_hover() -> Hsla {
 
 pub fn border() -> Hsla {
     rgb(colors().border).into()
+}
+
+/// A list of files beside a text.
+pub fn sidebar() -> Hsla {
+    rgb(colors().sidebar).into()
+}
+
+/// The edge between such a list and the text, or between two texts.
+pub fn sidebar_edge() -> Hsla {
+    rgb(colors().sidebar_edge).into()
+}
+
+/// A bar over a text, as to find something in it.
+pub fn text_bar() -> Hsla {
+    rgb(colors().text_bar).into()
 }
 
 pub fn muted() -> Hsla {
