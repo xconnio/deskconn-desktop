@@ -27,6 +27,7 @@ use tokio::sync::mpsc;
 use crate::daemon::Machine;
 use crate::keys::KeyEncoder;
 use crate::mouse::{self, MouseEncoder};
+use crate::open::OpenPath;
 use crate::search::Find;
 use crate::selection::{self, Autoscroll, GridPosition, Link, Selector, UNIT};
 use crate::session::{self, Command, Event, StartIn};
@@ -95,13 +96,6 @@ fn prepare_snapshot(term: &mut Terminal) {
 
 /// The session ended: the tab is to close.
 pub struct Closed;
-
-/// `desk open` was run in a terminal: a file or folder on its machine is to be opened.
-#[derive(Clone)]
-pub struct OpenPath {
-    pub machine: Machine,
-    pub path: String,
-}
 
 pub struct TerminalView {
     pub machine: Machine,

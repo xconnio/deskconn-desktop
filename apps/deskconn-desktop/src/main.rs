@@ -27,11 +27,12 @@ const DESKTOP_ENTRY: deskconn_ui::desktop::Entry = deskconn_ui::desktop::Entry {
     keywords: "deskconn;remote;terminal;ssh;review;git;diff;editor;files;",
     icon: include_bytes!("../assets/icon.png"),
     categories: "Network;RemoteAccess;",
+    scheme: "deskconn",
 };
 
 fn main() {
-    let path = match open::from_args() {
-        Ok(open::Args::App(path)) => path,
+    let open = match open::from_args() {
+        Ok(open::Args::App(open)) => open,
         Ok(open::Args::Sent) => return,
         Err(err) => {
             eprintln!("deskconn-desktop: {err:#}");
@@ -98,8 +99,8 @@ fn main() {
             let opening = cx.open_window(options, move |window, cx| {
                 cx.new(|cx| {
                     let mut desktop = Desktop::new(window, cx);
-                    if let Some((machine, path)) = path {
-                        desktop.open_path(machine, path, window, cx);
+                    if let Some(open) = open {
+                        desktop.open_path(open, window, cx);
                     }
                     desktop
                 })
@@ -110,9 +111,9 @@ fn main() {
                     std::process::exit(1);
                 });
                 cx.update(|cx| cx.activate(true));
-                while let Some((machine, path)) = sent.recv().await {
+                while let Some(open) = sent.recv().await {
                     let opened = window.update(cx, |desktop, window, cx| {
-                        desktop.open_path(machine, path, window, cx);
+                        desktop.open_path(open, window, cx);
                         window.activate_window();
                     });
                     opened.ok();

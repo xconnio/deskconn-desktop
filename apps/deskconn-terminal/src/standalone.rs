@@ -1,6 +1,8 @@
 //! The terminal app alone, in a window of its own: its tabs in the title bar, with the window's
 //! buttons, and the settings over it.
 
+use std::time::{Duration, Instant};
+
 use deskconn_ui::Quit;
 use deskconn_ui::confirm::{check_on_close, close_window};
 use deskconn_ui::window::{self, Corners, Side, TITLE_BAR_HEIGHT, WindowDrag, window_controls};
@@ -8,14 +10,20 @@ use deskconn_ui::zoom::{self, rems_from_px, to_pixels};
 use gpui::{Context, Entity, Focusable, Window, div, prelude::*, px};
 
 use crate::app::{Emptied, TerminalApp};
+use crate::open::OpenPath;
 use crate::settings_view::{self, OpenSettings, SettingsView};
 use crate::theme;
+
+/// How long the desktop has to take a link, which it wouldn't be given once the app has quit.
+const LINK_TIME: Duration = Duration::from_secs(1);
 
 pub struct Standalone {
     app: Entity<TerminalApp>,
     /// The settings screen, while it's open.
     settings: Option<Entity<SettingsView>>,
     drag: WindowDrag,
+    /// When a link was last opened.
+    link_opened: Option<Instant>,
 }
 
 impl Standalone {
@@ -24,8 +32,24 @@ impl Standalone {
         // The tabs are drawn here, in the title bar.
         cx.observe(&app, |_, _, cx| cx.notify()).detach();
         // The last tab closing ends the app, as in other terminals.
-        cx.subscribe_in(&app, window, |_, _, _: &Emptied, window, _| window.remove_window())
+        cx.subscribe_in(&app, window, |this, _, _: &Emptied, window, cx| {
+            let opened = this.link_opened.map(|at| LINK_TIME.saturating_sub(at.elapsed()));
+            let Some(wait) = opened.filter(|wait| !wait.is_zero()) else {
+                return window.remove_window();
+            };
+            cx.spawn_in(window, async move |_, cx| {
+                cx.background_executor().timer(wait).await;
+                cx.update(|window, _| window.remove_window()).ok();
+            })
             .detach();
+        })
+        .detach();
+        // DeskConn Desktop has the editor.
+        cx.subscribe(&app, |this, _, open: &OpenPath, cx| {
+            this.link_opened = Some(Instant::now());
+            cx.open_url(&open.link());
+        })
+        .detach();
         // The desktop's buttons are drawn as it has them, even when they change.
         cx.observe_button_layout_changed(window, |_, _, cx| cx.notify())
             .detach();
@@ -40,6 +64,7 @@ impl Standalone {
             app,
             settings: None,
             drag: WindowDrag::default(),
+            link_opened: None,
         }
     }
 

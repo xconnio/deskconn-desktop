@@ -33,6 +33,7 @@ serde.workspace = true
 serde_json.workspace = true
 serde_yaml_ng.workspace = true
 tokio.workspace = true
+url.workspace = true
 xconn.workspace = true
 xconn-crypto.workspace = true
 zeroize.workspace = true

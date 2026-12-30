@@ -17,8 +17,9 @@ use gpui::{
 };
 
 use crate::daemon::{self, Machine};
+use crate::open::OpenPath;
 use crate::palette::{MachinePalette, Picked};
-use crate::terminal_view::{Closed, OpenPath, TerminalView};
+use crate::terminal_view::{Closed, TerminalView};
 use crate::theme;
 
 actions!(

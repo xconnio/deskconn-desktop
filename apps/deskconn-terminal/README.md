@@ -59,7 +59,8 @@ order in which their machines first appear in the tab bar, and the active tab st
 **New Tab Here** opens a shell beside the clicked tab, on its machine and in its working directory.
 
 `desk open PATH` in a terminal opens a file or folder of its machine in the Editor of
-[DeskConn Desktop](../deskconn-desktop). DeskConn Terminal alone has no editor, and ignores it.
+[DeskConn Desktop](../deskconn-desktop). DeskConn Terminal alone has no editor: on Linux, it hands the
+path to DeskConn Desktop, which has to be installed.
 
 ## Settings
 
