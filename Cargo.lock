@@ -1467,6 +1467,7 @@ dependencies = [
  "serde_json",
  "serde_yaml_ng",
  "tokio",
+ "url",
  "xconn",
  "xconn-crypto",
  "zeroize",

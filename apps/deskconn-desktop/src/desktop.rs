@@ -4,7 +4,6 @@
 use crate::account::{AccountEvent, AccountView};
 use crate::management::{ManagementApp, ManagementEvent};
 use crate::state::State;
-use deskconn_daemon::Machine;
 use deskconn_editor::EditorApp;
 use deskconn_files::FilesApp;
 use deskconn_review::ReviewApp;
@@ -294,19 +293,19 @@ impl Desktop {
 
     /// Opens in the editor what `desk open`, run in a terminal, names on its machine.
     fn open_from_terminal<T>(&mut self, _: &Entity<T>, open: &OpenPath, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_path(open.machine.clone(), open.path.clone(), window, cx);
+        self.open_path(open.clone(), window, cx);
         window.activate_window();
     }
 
     /// Opens a file or folder on a machine in the editor, and shows it.
-    pub fn open_path(&mut self, machine: Machine, path: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_path(&mut self, open: OpenPath, window: &mut Window, cx: &mut Context<Self>) {
         self.settings = None;
         self.account_open = false;
         self.sidebar_menu = None;
         self.close_popups(cx);
         self.show(AppKind::Editor, window, cx);
         if let Some(editor) = &self.editor {
-            editor.update(cx, |editor, cx| editor.open_path(machine, path, window, cx));
+            editor.update(cx, |editor, cx| editor.open_path(open.machine, open.path, window, cx));
         }
     }
 

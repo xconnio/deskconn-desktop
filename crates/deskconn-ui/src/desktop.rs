@@ -22,6 +22,8 @@ pub struct Entry {
     pub icon: &'static [u8],
     /// Its categories, each followed by a semicolon.
     pub categories: &'static str,
+    /// The scheme of the links it opens, given it as its argument; empty for none.
+    pub scheme: &'static str,
 }
 
 /// Writes the desktop entry and the icon, unless they're there or the app is a snap. The entry
@@ -52,6 +54,12 @@ pub fn register(app: &Entry) -> Result<()> {
         }
     };
     write_if_changed(&path, entry_text(app, &exe).as_bytes())?;
+    if !app.scheme.is_empty() {
+        // For the desktop to find it by its scheme.
+        let _ = std::process::Command::new("update-desktop-database")
+            .arg(data.join("applications"))
+            .status();
+    }
     write_if_changed(
         &data.join("icons/hicolor/512x512/apps").join(format!("{app_id}.png")),
         icon,
@@ -67,6 +75,7 @@ fn entry_text(app: &Entry, exe: &Path) -> String {
         comment,
         keywords,
         categories,
+        scheme,
         ..
     } = app;
     // A key that's empty is left out.
@@ -77,6 +86,10 @@ fn entry_text(app: &Entry, exe: &Path) -> String {
             format!("{key}={value}\n")
         }
     };
+    let (link, mime_type) = match *scheme {
+        "" => ("", String::new()),
+        scheme => (" %u", format!("x-scheme-handler/{scheme};")),
+    };
     format!(
         "[Desktop Entry]\n\
          Type=Application\n\
@@ -84,13 +97,15 @@ fn entry_text(app: &Entry, exe: &Path) -> String {
          {}\
          Comment={comment}\n\
          {}\
-         Exec={}\n\
+         Exec={}{link}\n\
          Icon={app_id}\n\
          StartupWMClass={app_id}\n\
-         Categories={categories}\n",
+         Categories={categories}\n\
+         {}",
         optional("GenericName", generic_name),
         optional("Keywords", keywords),
-        exec_quote(&exe.to_string_lossy())
+        exec_quote(&exe.to_string_lossy()),
+        optional("MimeType", &mime_type)
     )
 }
 
@@ -114,6 +129,7 @@ fn exec_quote(path: &str) -> String {
 /// The executable an entry's Exec key starts, as `exec_quote` has it.
 fn registered_exe(entry: &str) -> Option<PathBuf> {
     let exec = entry.lines().find_map(|line| line.strip_prefix("Exec="))?;
+    let exec = exec.strip_suffix(" %u").unwrap_or(exec);
     let quoted = exec.strip_prefix('"')?.strip_suffix('"')?;
     let mut path = String::new();
     let mut chars = quoted.chars();
@@ -191,6 +207,8 @@ mod tests {
         for path in ["/home/me/deskconn-terminal", "/home/me/my $apps/\"x`\\/100%"] {
             let entry = format!("[Desktop Entry]\nExec={}\nIcon=x\n", exec_quote(path));
             assert_eq!(registered_exe(&entry), Some(PathBuf::from(path)));
+            let entry = entry.replace("\nIcon", " %u\nIcon");
+            assert_eq!(registered_exe(&entry), Some(PathBuf::from(path)));
         }
         assert_eq!(registered_exe("[Desktop Entry]\nExec=deskconn-terminal\n"), None);
     }
@@ -205,6 +223,7 @@ mod tests {
             keywords: "",
             icon: &[],
             categories: "Utility;",
+            scheme: "",
         };
         let exe = Path::new("/home/me/app");
         assert_eq!(
@@ -215,13 +234,14 @@ mod tests {
         let app = Entry {
             generic_name: "Thing",
             keywords: "a;b;",
+            scheme: "thing",
             ..app
         };
         assert_eq!(
             entry_text(&app, exe),
             "[Desktop Entry]\nType=Application\nName=App\nGenericName=Thing\nComment=An app\n\
-             Keywords=a;b;\nExec=\"/home/me/app\"\nIcon=io.example.app\n\
-             StartupWMClass=io.example.app\nCategories=Utility;\n"
+             Keywords=a;b;\nExec=\"/home/me/app\" %u\nIcon=io.example.app\n\
+             StartupWMClass=io.example.app\nCategories=Utility;\nMimeType=x-scheme-handler/thing;\n"
         );
     }
 }

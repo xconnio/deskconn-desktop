@@ -7,6 +7,7 @@ mod app;
 mod keys;
 mod links;
 mod mouse;
+mod open;
 mod palette;
 mod protocol;
 mod search;
@@ -24,9 +25,10 @@ use gpui::{
 };
 
 pub use crate::app::{Emptied, TerminalApp};
+pub use crate::open::OpenPath;
 pub use crate::protocol::{Keys, exchange_keys, read_frame, write_frame};
 pub use crate::settings_view::{Dismissed, OpenSettings, SettingsView};
-pub use crate::terminal_view::{Closed, OpenPath, TerminalView};
+pub use crate::terminal_view::{Closed, TerminalView};
 
 use crate::app::{
     ActivateTab, CloseTab, GroupTabsByMachine, MoveTabLeft, MoveTabRight, NewTab, NewTabOn, NextTab, PreviousTab,
@@ -49,6 +51,7 @@ const DESKTOP_ENTRY: deskconn_ui::desktop::Entry = deskconn_ui::desktop::Entry {
     keywords: "deskconn;shell;ssh;remote;prompt;command;",
     icon: include_bytes!("../assets/icon.png"),
     categories: "System;TerminalEmulator;",
+    scheme: "",
 };
 
 /// The daemon, and the runtime the sessions' connections run on, which the apps share.
