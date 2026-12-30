@@ -53,6 +53,9 @@ pub struct ControlMsg {
     /// In a create with no dir, a session whose shell's directory the new one starts in.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub prev_session: String,
+    /// In an open, the file or folder on the machine, rooted.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
     /// In the reply to a list, the caller's sessions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sessions: Vec<SessionInfo>,
@@ -80,6 +83,8 @@ pub const OP_LIST: &str = "list";
 pub const OP_TERMINATE: &str = "terminate";
 pub const OP_EXIT: &str = "exit";
 pub const OP_DISPLACED: &str = "displaced";
+/// A file or folder of the machine's is to be opened here, as `desk open` asks. It isn't answered.
+pub const OP_OPEN: &str = "open";
 
 /// A refusal's code for a session that has ended, or isn't the caller's.
 pub const ERR_NOT_FOUND: &str = "not_found";

@@ -12,6 +12,11 @@ once. Only a machine's owner can update or detach it.
 Each app is made the first time it's picked, and kept as the others are, so that what's open in
 it stays. Closing an app's last tab leaves the window open, on what it can open next.
 
+`desk open PATH`, run in a terminal here, opens a file or folder of the terminal's machine in the
+Editor, whether or not this app is installed there. `deskconn-desktop PATH` does the same, where it
+is; outside a DeskConn terminal, it opens the path in the app on this machine, starting it if it
+isn't running.
+
 Settings, from the sidebar or Ctrl+, (Cmd+, on macOS), and quitting are the window's. The
 terminal's settings are those of DeskConn Terminal, in the same `settings.json`.
 

@@ -3,6 +3,7 @@
 mod account;
 mod desktop;
 mod management;
+mod open;
 mod state;
 
 use gpui::{
@@ -29,13 +30,23 @@ const DESKTOP_ENTRY: deskconn_ui::desktop::Entry = deskconn_ui::desktop::Entry {
 };
 
 fn main() {
+    let path = match open::from_args() {
+        Ok(open::Args::App(path)) => path,
+        Ok(open::Args::Sent) => return,
+        Err(err) => {
+            eprintln!("deskconn-desktop: {err:#}");
+            std::process::exit(1);
+        }
+    };
+    // Before the window's open, for a path sent meanwhile to wait for it.
+    let (mut socket, mut sent) = open::listen();
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     if let Err(err) = deskconn_ui::desktop::register(&DESKTOP_ENTRY) {
         eprintln!("register with the desktop: {err:#}");
     }
     gpui_platform::application()
         .with_assets(deskconn_ui::Assets)
-        .run(|cx: &mut App| {
+        .run(move |cx: &mut App| {
             deskconn_ui::zoom::init(cx);
             deskconn_terminal::init(cx);
             // Not Ctrl+B, which tmux and the shell have.
@@ -59,6 +70,11 @@ fn main() {
             deskconn_review::init(cx);
             deskconn_editor::init(cx);
             deskconn_files::init(cx);
+            cx.on_app_quit(move |_| {
+                drop(socket.take());
+                async {}
+            })
+            .detach();
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
@@ -79,13 +95,28 @@ fn main() {
                 window_min_size: Some(size(px(560.), px(240.))),
                 ..Default::default()
             };
-            let opening = cx.open_window(options, |window, cx| cx.new(|cx| Desktop::new(window, cx)));
+            let opening = cx.open_window(options, move |window, cx| {
+                cx.new(|cx| {
+                    let mut desktop = Desktop::new(window, cx);
+                    if let Some((machine, path)) = path {
+                        desktop.open_path(machine, path, window, cx);
+                    }
+                    desktop
+                })
+            });
             cx.spawn(async move |cx| {
-                if let Err(err) = opening.await {
+                let window = opening.await.unwrap_or_else(|err| {
                     eprintln!("open the window: {err:#}");
                     std::process::exit(1);
-                }
+                });
                 cx.update(|cx| cx.activate(true));
+                while let Some((machine, path)) = sent.recv().await {
+                    let opened = window.update(cx, |desktop, window, cx| {
+                        desktop.open_path(machine, path, window, cx);
+                        window.activate_window();
+                    });
+                    opened.ok();
+                }
             })
             .detach();
         });

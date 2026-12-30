@@ -47,6 +47,8 @@ pub enum Event {
     Restoring { history_gap: bool },
     /// The attachment is ready for input, with its direct-path status if known.
     Connected(Option<bool>),
+    /// A file or folder on the machine is to be opened here, by its path.
+    Open(String),
     /// The shell exited, with its status, or the tab ended the session. The tab closes
     /// either way.
     #[allow(dead_code)]
@@ -257,6 +259,10 @@ impl Session {
                     Some(Ok(Message::Control(msg))) => match msg.op.as_str() {
                         protocol::OP_EXIT => return Ok(Event::Exited(msg.exit_code.unwrap_or(0))),
                         protocol::OP_DISPLACED => return Ok(Event::Displaced),
+                        protocol::OP_OPEN => {
+                            let _ = events.send(Event::Open(msg.path));
+                            Ok(())
+                        }
                         _ => Ok(()),
                     },
                     Some(Err(err)) => Err(err),
@@ -543,6 +549,30 @@ mod tests {
         commands.send(Command::Terminate).unwrap();
         session.await.unwrap();
         assert_eq!((idle, running, idle_again), (true, true, true));
+    }
+
+    /// Opens a path from a new session on this machine. Needs a running daemon that can.
+    #[tokio::test]
+    #[ignore = "needs a running deskconn daemon"]
+    async fn opens_a_path() {
+        let dir = crate::daemon::config_dir().unwrap();
+        let realm = crate::daemon::machines(&dir).unwrap().remove(0).realm;
+        let daemon = crate::daemon::Daemon::connect(&dir).await.unwrap();
+        let (commands, rx) = mpsc::unbounded_channel();
+        let (tx, mut events) = mpsc::unbounded_channel();
+        let running = tokio::spawn(run(dir, realm, StartIn::default(), 80, 24, rx, tx));
+        let mut session = String::new();
+        let path = loop {
+            match timeout(Duration::from_secs(30), events.recv()).await.unwrap().unwrap() {
+                Event::Started(id) => session = id,
+                Event::Connected(_) => daemon.open_on_device(&session, "/tmp/a b").await.unwrap(),
+                Event::Open(path) => break path,
+                _ => {}
+            }
+        };
+        commands.send(Command::Terminate).unwrap();
+        running.await.unwrap();
+        assert_eq!(path, "/tmp/a b");
     }
 
     /// Runs a command in a new session on this machine. Needs a running daemon.
