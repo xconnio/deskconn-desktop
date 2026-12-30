@@ -96,6 +96,13 @@ fn prepare_snapshot(term: &mut Terminal) {
 /// The session ended: the tab is to close.
 pub struct Closed;
 
+/// `desk open` was run in a terminal: a file or folder on its machine is to be opened.
+#[derive(Clone)]
+pub struct OpenPath {
+    pub machine: Machine,
+    pub path: String,
+}
+
 pub struct TerminalView {
     pub machine: Machine,
     dir: PathBuf,
@@ -169,6 +176,7 @@ struct ContextMenu {
 }
 
 impl EventEmitter<Closed> for TerminalView {}
+impl EventEmitter<OpenPath> for TerminalView {}
 
 impl Focusable for TerminalView {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
@@ -395,6 +403,11 @@ impl TerminalView {
         self.session.take()
     }
 
+    /// Whether the terminal has the keys, or its search does.
+    pub fn is_focused(&self, window: &Window) -> bool {
+        self.focus.is_focused(window) || self.find.as_ref().is_some_and(|find| find.focus.is_focused(window))
+    }
+
     fn handle(&mut self, events: Vec<Event>, cx: &mut Context<Self>) {
         self.retrying = false;
         for event in events {
@@ -422,6 +435,10 @@ impl TerminalView {
                     self.restoring = false;
                     self.connection = direct;
                 }
+                Event::Open(path) => cx.emit(OpenPath {
+                    machine: self.machine.clone(),
+                    path,
+                }),
                 Event::Exited(_) => {
                     cx.emit(Closed);
                     return;

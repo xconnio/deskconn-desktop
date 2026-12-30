@@ -18,7 +18,7 @@ use gpui::{
 
 use crate::daemon::{self, Machine};
 use crate::palette::{MachinePalette, Picked};
-use crate::terminal_view::{Closed, TerminalView};
+use crate::terminal_view::{Closed, OpenPath, TerminalView};
 use crate::theme;
 
 actions!(
@@ -71,6 +71,7 @@ pub struct TerminalApp {
 }
 
 impl EventEmitter<Emptied> for TerminalApp {}
+impl EventEmitter<OpenPath> for TerminalApp {}
 
 impl TerminalApp {
     /// The app's name, as a list of apps shows it.
@@ -146,10 +147,17 @@ impl TerminalApp {
             // A tab can close itself while a retried session is still starting: it's closed as
             // any tab is, which ends that session.
             if let Some(index) = this.tabs.iter().position(|tab| tab == view) {
+                // What has the keys instead keeps them, as the editor does after `desk open PATH; exit`.
+                let elsewhere = window.focused(cx).filter(|_| !view.read(cx).is_focused(window));
                 this.close(index, window, cx);
+                if let Some(focus) = elsewhere {
+                    focus.focus(window, cx);
+                }
             }
         })
         .detach();
+        cx.subscribe(&view, |_, _, open: &OpenPath, cx| cx.emit(open.clone()))
+            .detach();
         // The tab shows the shell's title and the connection path.
         cx.observe(&view, |_, _, cx| cx.notify()).detach();
         let index = (source + 1).min(self.tabs.len());

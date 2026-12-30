@@ -4,10 +4,11 @@
 use crate::account::{AccountEvent, AccountView};
 use crate::management::{ManagementApp, ManagementEvent};
 use crate::state::State;
+use deskconn_daemon::Machine;
 use deskconn_editor::EditorApp;
 use deskconn_files::FilesApp;
 use deskconn_review::ReviewApp;
-use deskconn_terminal::{Dismissed, OpenSettings, SettingsView, TerminalApp};
+use deskconn_terminal::{Dismissed, OpenPath, OpenSettings, SettingsView, TerminalApp};
 use deskconn_ui::Quit;
 use deskconn_ui::confirm::{check_on_close, close_window};
 use deskconn_ui::theme;
@@ -234,6 +235,7 @@ impl Desktop {
                     // Its tabs are drawn here, in the title bar. Its last tab closing leaves its
                     // machines to open another on, and the window open.
                     cx.observe(&app, |_, _, cx| cx.notify()).detach();
+                    cx.subscribe_in(&app, window, Self::open_from_terminal).detach();
                     app
                 });
                 app.update(cx, |app, cx| app.focus(window, cx));
@@ -243,6 +245,7 @@ impl Desktop {
                     let app = cx.new(|cx| ReviewApp::new(window, cx));
                     // Its machine and path are drawn here, in the title bar.
                     cx.observe(&app, |_, _, cx| cx.notify()).detach();
+                    cx.subscribe_in(&app, window, Self::open_from_terminal).detach();
                     app
                 });
                 app.update(cx, |app, cx| app.focus(window, cx));
@@ -287,6 +290,24 @@ impl Desktop {
             },
         }
         cx.notify();
+    }
+
+    /// Opens in the editor what `desk open`, run in a terminal, names on its machine.
+    fn open_from_terminal<T>(&mut self, _: &Entity<T>, open: &OpenPath, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_path(open.machine.clone(), open.path.clone(), window, cx);
+        window.activate_window();
+    }
+
+    /// Opens a file or folder on a machine in the editor, and shows it.
+    pub fn open_path(&mut self, machine: Machine, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings = None;
+        self.account_open = false;
+        self.sidebar_menu = None;
+        self.close_popups(cx);
+        self.show(AppKind::Editor, window, cx);
+        if let Some(editor) = &self.editor {
+            editor.update(cx, |editor, cx| editor.open_path(machine, path, window, cx));
+        }
     }
 
     /// Closes the apps' menus, as something else takes the keys.

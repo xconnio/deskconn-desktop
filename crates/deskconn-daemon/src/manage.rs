@@ -13,6 +13,7 @@ const MACHINE_DETACH: &str = "local.deskconn.machine.detach";
 const UPDATE: &str = "local.deskconn.update";
 const UPDATE_STATUS: &str = "local.deskconn.update.status";
 const UPDATE_LATEST: &str = "local.deskconn.update.latest";
+const TERMINAL_OPEN: &str = "local.deskconn.terminal.open";
 const PROXY_PING: &str = "local.deskconn.proxy.ping";
 
 /// What a machine itself serves; only its owner may call the update.
@@ -96,7 +97,16 @@ impl Daemon {
 
     /// Removes machine from the account, whether it's online or not.
     pub async fn detach(&self, machine: &Machine) -> Result<()> {
-        self.local(MACHINE_DETACH, Some(&machine.authid))
+        self.local(MACHINE_DETACH, Some(machine.authid.as_str()))
+            .await
+            .map(drop)
+            .map_err(Failure::into_error)
+    }
+
+    /// Sends path, a rooted one here, to the device showing this machine's terminal session, to be
+    /// opened there, as `desk open` does.
+    pub async fn open_on_device(&self, session: &str, path: &str) -> Result<()> {
+        self.local(TERMINAL_OPEN, [session, path])
             .await
             .map(drop)
             .map_err(Failure::into_error)
@@ -129,7 +139,7 @@ impl Daemon {
             Err(err) => match absence(&err.to_string()) {
                 Some(Absence::Offline) => Ok(Presence::Offline),
                 // A machine that went offline has no procedures either: one online answers a ping.
-                Some(Absence::NoProcedure) => match self.local(PROXY_PING, Some(&machine.realm)).await {
+                Some(Absence::NoProcedure) => match self.local(PROXY_PING, Some(machine.realm.as_str())).await {
                     Ok(_) => Ok(Presence::TooOld(None)),
                     Err(Failure::Missing) => Ok(Presence::Offline),
                     Err(Failure::Other(err)) if absence(&err.to_string()).is_some() => Ok(Presence::Offline),
@@ -152,9 +162,9 @@ impl Daemon {
     }
 
     /// Calls a procedure of the local daemon's own, returning its result's args.
-    async fn local(&self, procedure: &str, arg: Option<&str>) -> Result<Vec<Value>, Failure> {
+    async fn local<'a>(&self, procedure: &str, args: impl IntoIterator<Item = &'a str>) -> Result<Vec<Value>, Failure> {
         let mut call = self.session.call(procedure);
-        if let Some(arg) = arg {
+        for arg in args {
             call = call.arg(arg);
         }
         let result = match call.await {

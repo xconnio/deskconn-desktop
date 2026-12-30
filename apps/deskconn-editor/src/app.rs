@@ -17,9 +17,10 @@ use gpui::{
     anchored, canvas, deferred, div, prelude::*, px, relative, svg,
 };
 
-use crate::document::{Document, DocumentEvent, Problem};
+use crate::document::{Document, DocumentEvent, Problem, flat};
 use crate::parts::{DragLabel, Dragged, DraggedItem, amber, message, modified, text_button};
 use crate::picker::{Picker, PickerEvent, Purpose};
+use crate::source;
 use crate::state::{self, State};
 use crate::tree::{FileTree, TreeEvent};
 use crate::view::EditorView;
@@ -571,6 +572,45 @@ impl EditorApp {
         }
         self.save_state(cx);
         cx.notify();
+    }
+
+    /// Opens what's at a path on a machine: a folder in the tree, or a file in a tab, which says why
+    /// if it can't be.
+    pub fn open_path(&mut self, machine: Machine, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        // The machine may be new, or this one's realm.
+        self.reload_machines(cx);
+        let at = self.machine_at(state::key(&machine));
+        let machine = at.map_or(machine, |at| self.machines[at].clone());
+        let (dir, on, asked) = (self.dir.clone(), machine.clone(), path.clone());
+        let found = daemon::runtime().spawn(async move { source::find(&dir, &on, &asked).await });
+        let focused = window.focused(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let (path, is_folder) = flat(found.await).unwrap_or((path, false));
+            this.update_in(cx, |this, window, cx| {
+                // Unless something else was given the keys meanwhile.
+                let refocus = window.focused(cx) == focused;
+                if is_folder {
+                    // The tree shown is of the machine that the tab shown is on.
+                    let shown = this
+                        .active_document(cx)
+                        .map(|shown| shown.read(cx).machine.realm.clone());
+                    if let Some(at) = this.machine_at(&machine.realm)
+                        && shown.as_ref() != Some(&machine.realm)
+                    {
+                        this.add_blank(this.focused, at, cx);
+                    }
+                    this.open_tree(machine, path, cx);
+                    this.save_state(cx);
+                } else {
+                    this.open(machine, path, true, cx);
+                }
+                if refocus {
+                    this.focus(window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn active_tab(&self) -> Option<&Tab> {

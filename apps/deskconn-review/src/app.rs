@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use deskconn_daemon::{self as daemon, Machine};
-use deskconn_terminal::{Closed, TerminalView};
+use deskconn_terminal::{Closed, OpenPath, TerminalView};
 use deskconn_ui::field::Field;
 use deskconn_ui::scrollbar::{ScrollbarDrag, horizontal_scrollbar, scrollbar};
 use deskconn_ui::theme;
@@ -20,7 +20,7 @@ use deskconn_ui::zoom::{rems_from_px, to_pixels};
 use futures::{StreamExt, stream};
 use gpui::Rems;
 use gpui::{
-    AnyElement, App, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable, Hsla, KeyDownEvent,
+    AnyElement, App, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla, KeyDownEvent,
     ListHorizontalSizingBehavior, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, ScrollStrategy, SharedString,
     Subscription, Task, TextStyle, UniformListScrollHandle, Window, actions, anchored, canvas, deferred, div,
     prelude::*, px, svg, uniform_list,
@@ -204,6 +204,8 @@ pub struct ReviewApp {
     reads: Vec<tokio::task::JoinHandle<()>>,
 }
 
+impl EventEmitter<OpenPath> for ReviewApp {}
+
 impl ReviewApp {
     /// The app's name, as a list of apps shows it.
     pub const NAME: &str = "Review";
@@ -323,10 +325,15 @@ impl ReviewApp {
             this.terminals.retain(|_, (open, _)| open != terminal);
             if this.terminal_open && this.terminal_key().is_none_or(|key| !this.terminals.contains_key(&key)) {
                 this.terminal_open = false;
-                this.focus.focus(window, cx);
+                // What has the keys instead keeps them, as another app shown does.
+                if terminal.read(cx).is_focused(window) {
+                    this.focus.focus(window, cx);
+                }
             }
             cx.notify();
         });
+        cx.subscribe(&terminal, |_, _, open: &OpenPath, cx| cx.emit(open.clone()))
+            .detach();
         self.terminals.insert(key, (terminal.clone(), closed));
         Some(terminal)
     }

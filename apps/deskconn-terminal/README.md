@@ -58,6 +58,9 @@ press Ctrl+Shift+K and type part of its name.
 order in which their machines first appear in the tab bar, and the active tab stays selected.
 **New Tab Here** opens a shell beside the clicked tab, on its machine and in its working directory.
 
+`desk open PATH` in a terminal opens a file or folder of its machine in the Editor of
+[DeskConn Desktop](../deskconn-desktop). DeskConn Terminal alone has no editor, and ignores it.
+
 ## Settings
 
 Settings can be changed on the settings screen, which Ctrl+, (Cmd+, on macOS) or Settings… in a
